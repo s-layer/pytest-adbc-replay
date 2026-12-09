@@ -88,7 +88,7 @@ jobs:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-      - name: Open PR for @copilot to fix
+      - name: Open a PR for Claude to fix
         if: steps.quality.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.integration-sync.outcome == 'failure' || steps.dbc.outcome == 'failure' || steps.integration.outcome == 'failure'
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
@@ -105,12 +105,13 @@ jobs:
           gh pr create \
             --base main \
             --head "$BRANCH" \
+            --label claude-fix \
             --title "chore: weekly dependency compatibility failure ($(date +%Y-%m-%d))" \
             --body "## Weekly compatibility check failed
 
           The scheduled [weekly compatibility run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) found that the latest compatible dependency versions break this project.
 
-          @copilot please investigate the CI failures and fix any incompatibilities — check for breaking changes in recently released dependency versions.
+          The \`claude-fix\` label asks Claude to find the cause and push a fix to this branch; CI and a person still check it before it merges.
 
           **Failed run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
             || echo "PR already exists for branch $BRANCH, skipping creation"
