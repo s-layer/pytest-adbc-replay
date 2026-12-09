@@ -79,6 +79,9 @@ jobs:
 
       - name: Get app token
         id: app-token
+        # A failed token mint (say, the app not installed here) must not stop the
+        # report: the next step falls back to GITHUB_TOKEN.
+        continue-on-error: true
         if: (steps.quality.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.integration-sync.outcome == 'failure' || steps.dbc.outcome == 'failure' || steps.integration.outcome == 'failure') && env.HAS_APP == 'true'
         uses: actions/create-github-app-token@v3.4.0
         with:
