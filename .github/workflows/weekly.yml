@@ -107,6 +107,8 @@ jobs:
           open_pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq '.[0].number // empty')
           if [ -n "$open_pr" ]; then
             echo "PR #$open_pr is already open for $BRANCH; leaving it alone"
+            # an earlier run may have opened it but failed to label it
+            gh pr edit "$open_pr" --add-label claude-fix
             exit 0
           fi
           git push --force origin "$BRANCH"
