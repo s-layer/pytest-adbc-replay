@@ -21,13 +21,14 @@ jobs:
     with:
       setup-uv: true
       # the weekly job's tools (prek, and dbc with its MySQL driver) and
-      # Python, with the sync last so a dependency that won't install doesn't
+      # Python (UV_PYTHON, so Claude's later uv commands use it too), with the sync last so a dependency that won't install doesn't
       # stop the rest (fix.yml hands a failed setup to Claude rather than
       # stopping)
       setup: |
+        echo "UV_PYTHON=3.11" >> "$GITHUB_ENV"
         uv tool install prek
         curl -LsSf https://dbc.columnar.tech/install.sh | sh
         dbc install mysql
-        uv sync --dev --group integration --python 3.11
+        uv sync --dev --group integration
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
