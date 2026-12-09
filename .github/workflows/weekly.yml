@@ -88,10 +88,11 @@ jobs:
           app-id: ${{ secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
 
-      - name: Open PR for @copilot to fix
+      - name: Open a PR for Claude to fix
         if: steps.quality.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.integration-sync.outcome == 'failure' || steps.dbc.outcome == 'failure' || steps.integration.outcome == 'failure'
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           BRANCH="deps/weekly-compat-$(date +%Y-%m-%d)"
           git config user.name "github-actions[bot]"
@@ -101,7 +102,20 @@ jobs:
             git add uv.lock
             git commit -m "chore: update uv.lock for weekly compatibility check"
           fi
+          # Claude's fixer pushes to this branch, so a same-day re-run must not
+          # force-push over an open PR for it.
+          open_pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq '.[0].number // empty')
+          if [ -n "$open_pr" ]; then
+            echo "PR #$open_pr is already open for $BRANCH; leaving it alone"
+            # an earlier run may have opened it but failed to label it
+            gh pr edit "$open_pr" --add-label claude-fix
+            exit 0
+          fi
           git push --force origin "$BRANCH"
+          NOTE=""
+          if [ -z "$APP_TOKEN" ]; then
+            NOTE="This PR was opened without the bot app token, so adding the label started nothing: remove and re-add the \`claude-fix\` label to start the fixer."
+          fi
           gh pr create \
             --base main \
             --head "$BRANCH" \
@@ -110,7 +124,17 @@ jobs:
 
           The scheduled [weekly compatibility run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) found that the latest compatible dependency versions break this project.
 
-          @copilot please investigate the CI failures and fix any incompatibilities — check for breaking changes in recently released dependency versions.
+          The \`claude-fix\` label asks Claude to find the cause and push a fix to this branch; CI and a person still check it before it merges.
 
-          **Failed run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
-            || echo "PR already exists for branch $BRANCH, skipping creation"
+          **Failed run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          ${NOTE}"
+          gh pr edit "$BRANCH" --add-label claude-fix
+
+      # The checks above are continue-on-error so the PR step can run; fail the
+      # run here so a break shows red in Actions.
+      - name: Fail the run if a check failed
+        if: steps.quality.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.integration-sync.outcome == 'failure' || steps.dbc.outcome == 'failure' || steps.integration.outcome == 'failure'
+        run: |
+          echo "A compatibility check failed; see the steps above."
+          exit 1

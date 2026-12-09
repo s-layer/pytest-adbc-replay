@@ -1,0 +1,34 @@
+name: Claude Fix
+
+# Add the claude-fix label to a PR and Claude finds why its checks fail and
+# pushes a fix to the PR's branch (see anentropic/github-reviewbot's README).
+# The weekly compatibility job opens its failure PRs with that label.
+
+on:
+  pull_request:
+    types: [labeled]
+
+jobs:
+  fix:
+    if: github.event.label.name == 'claude-fix'
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    uses: anentropic/github-reviewbot/.github/workflows/fix.yml@main
+    with:
+      setup-uv: true
+      # the weekly job's tools (prek, and dbc with its MySQL driver) and
+      # Python (UV_PYTHON, so Claude's later uv commands use it too), with the sync last so a dependency that won't install doesn't
+      # stop the rest (fix.yml hands a failed setup to Claude rather than
+      # stopping)
+      setup: |
+        echo "UV_PYTHON=3.11" >> "$GITHUB_ENV"
+        uv tool install prek
+        curl -LsSf https://dbc.columnar.tech/install.sh | sh
+        dbc install mysql
+        uv sync --dev --group integration
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

@@ -30,6 +30,7 @@ on:
     workflows:
       - "PR"
       - "Claude Review"
+      - "Claude Fix"
       - "Docs"
       - "Verify lockfile"
     types: [completed]
