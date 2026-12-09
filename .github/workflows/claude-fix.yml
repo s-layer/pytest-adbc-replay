@@ -20,6 +20,13 @@ jobs:
     uses: anentropic/github-reviewbot/.github/workflows/fix.yml@main
     with:
       setup-uv: true
-      setup: uv sync --dev --group integration
+      # the integration tests need the dbc CLI and its MySQL driver, as in
+      # _test.yml; the sync goes last so a dependency that won't install
+      # doesn't stop dbc being installed (fix.yml hands a failed setup to
+      # Claude rather than stopping)
+      setup: |
+        curl -LsSf https://dbc.columnar.tech/install.sh | sh
+        dbc install mysql
+        uv sync --dev --group integration
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
