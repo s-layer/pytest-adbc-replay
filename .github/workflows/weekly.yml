@@ -111,10 +111,11 @@ jobs:
           if [ -n "$open_pr" ]; then
             echo "PR #$open_pr is already open for $BRANCH; leaving it alone"
             # An earlier run may have opened it but failed to label it. The
-            # fixer drops the label when it finishes, so only re-add it while
-            # the PR holds just the lockfile commit, or a re-run would start
-            # a second fixer on a PR Claude has already worked on.
-            if [ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$open_pr" --jq .commits)" = 1 ]; then
+            # fixer drops the label when it finishes (whether or not it pushed),
+            # so re-add it only if the PR was never labelled, or a re-run would
+            # start a second fixer on a PR Claude has already worked on.
+            labelled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$open_pr/events?per_page=100" --jq '[.[] | select(.event == "labeled" and .label.name == "claude-fix")] | length')
+            if [ "$labelled" = 0 ]; then
               gh pr edit "$open_pr" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label; create it in the repo."; exit 1; }
             fi
             exit 0
