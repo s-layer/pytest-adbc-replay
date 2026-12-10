@@ -75,6 +75,18 @@ Config-based scrubbing (`adbc_scrub_keys`) always runs first. The fixture callab
 the already-config-scrubbed params. Use config for simple key redaction and the fixture for
 everything else.
 
+### How scrubbed params are matched on replay
+
+A query is matched on its SQL and its params as written to the `.json` file, so the scrubbed value
+is part of the match. On replay, the plugin scrubs the params of each `execute()` the same way
+before it looks for a recording. A query you run with the real password matches the recording
+that stored `REDACTED`.
+
+So keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
+changes between the recording run and the replay run, makes replay miss. Two queries whose params
+differ only in a scrubbed value share one match key, and replay returns their results in the order
+they were recorded.
+
 ## Scrub values in query results
 
 `adbc_scrub_keys` and `adbc_scrubber` only see params, the values passed to `execute()`. To redact

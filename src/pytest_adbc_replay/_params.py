@@ -233,12 +233,21 @@ def deserialise_params(
     return _deserialise_value(raw, user_reg)
 
 
-def params_to_cache_key(params: Any, registry: dict[type[Any], dict[str, Any]]) -> str:
+def cassette_key(canonical_sql: str, params_raw: Any) -> tuple[str, str]:
     """
-    Serialise parameters to a stable JSON string for use as part of a cassette key.
+    Return the key a cassette interaction is matched on.
 
-    Uses sort_keys=True for deterministic ordering of dict params.
-    Returns 'null' when params is None.
+    Recording, replay and the cassette loader all key through this one function, and all
+    pass it the parameters in the form written to the ``.json`` file: serialised, then
+    scrubbed. So a scrubbed value is part of the key, and a query run again with the real
+    value replays the recording made with the scrubbed one.
+
+    Args:
+        canonical_sql: Normalised SQL from ``normalise_sql()``.
+        params_raw: Serialised and scrubbed parameters, as written to the cassette.
+
+    Returns:
+        ``(canonical_sql, params_json)``, with dict keys sorted so the order params were
+        passed in does not matter.
     """
-    serialised = serialise_params(params, registry)
-    return json.dumps(serialised, sort_keys=True)
+    return (canonical_sql, json.dumps(params_raw, sort_keys=True))

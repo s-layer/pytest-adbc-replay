@@ -30,11 +30,12 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
+from pytest_adbc_replay._cursor import apply_scrubbing
 from pytest_adbc_replay._normaliser import NormalisationWarning, normalise_sql
 from pytest_adbc_replay._params import (
     build_registry,
     deserialise_params,
-    params_to_cache_key,
+    cassette_key,
     serialise_params,
 )
 
@@ -249,20 +250,30 @@ def test_params_round_trip_through_the_cassette_file(tmp_path_factory: Any, valu
     assert _identity(restored) == _identity(value)
 
 
+def _params_key(value: Any) -> tuple[str, str]:
+    """The cassette key of a query with these params, unscrubbed."""
+    return cassette_key("SELECT 1", serialise_params(value, REGISTRY))
+
+
+scrub_keys = st.lists(st.sampled_from(["a", "b", "password"]), max_size=3)
+
+
 @settings(max_examples=300, deadline=None)
-@given(params)
-def test_replay_key_from_the_file_equals_the_record_key(tmp_path_factory: Any, value: Any) -> None:
+@given(params | st.dictionaries(st.sampled_from(["a", "b", "password"]), param_values), scrub_keys)
+def test_replay_key_from_the_file_equals_the_record_key(
+    tmp_path_factory: Any, value: Any, keys: list[str]
+) -> None:
     """
     Replay rebuilds a key from the params file; it must be the key recording made.
 
-    Recording keys with ``params_to_cache_key``; replay reads the file back and dumps it with
-    ``sort_keys`` (``_cursor._make_key_from_canonical``). If the two encodings drift, every
-    replay misses.
+    ``execute()`` keys on the live params serialised and scrubbed; the loader keys on what
+    the ``.json`` file gives back. Both go through ``cassette_key``, so the file must give
+    back exactly the scrubbed structure, or every replay misses.
     """
+    stored = apply_scrubbing(serialise_params(value, REGISTRY), keys, {}, None, None)
     path: Path = tmp_path_factory.mktemp("params") / "000_params.json"
-    write_params_json(serialise_params(value, REGISTRY), path)
-    replay_key = json.dumps(read_params_json(path), sort_keys=True)
-    assert replay_key == params_to_cache_key(value, REGISTRY)
+    write_params_json(stored, path)
+    assert cassette_key("SELECT 1", read_params_json(path)) == cassette_key("SELECT 1", stored)
 
 
 @settings(max_examples=300, deadline=None)
@@ -281,7 +292,7 @@ def test_canonical_sql_round_trips_through_the_cassette_file(
 @given(params, params)
 def test_different_params_never_share_a_key(first: Any, second: Any) -> None:
     assume(_identity(first) != _identity(second))
-    assert params_to_cache_key(first, REGISTRY) != params_to_cache_key(second, REGISTRY)
+    assert _params_key(first) != _params_key(second)
 
 
 @pytest.mark.parametrize(
@@ -300,7 +311,7 @@ def test_different_params_never_share_a_key(first: Any, second: Any) -> None:
 def test_values_python_calls_equal_keep_their_own_key(first: Any, second: Any) -> None:
     """The key property must tell these apart, so the identity it compares by does too."""
     assert _identity(first) != _identity(second)
-    assert params_to_cache_key(first, REGISTRY) != params_to_cache_key(second, REGISTRY)
+    assert _params_key(first) != _params_key(second)
 
 
 # --------------------------------------------------------------------------------------

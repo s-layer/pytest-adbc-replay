@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 from collections import defaultdict, deque
 from pathlib import Path  # noqa: TC003
@@ -24,7 +23,7 @@ from pytest_adbc_replay._cassette_io import (
 from pytest_adbc_replay._cassette_state import CassetteState
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
-from pytest_adbc_replay._params import build_registry, params_to_cache_key, serialise_params
+from pytest_adbc_replay._params import build_registry, cassette_key, serialise_params
 from pytest_adbc_replay._result_scrubbing import result_keys_for_driver, scrub_result_table
 
 if TYPE_CHECKING:
@@ -207,24 +206,26 @@ class ReplayCursor:
             if state.replay_queue is None:
                 state.replay_queue = defaultdict(deque)
                 for canonical_sql, table, params_raw in load_all_interactions(self._cassette_path):
-                    key = self._make_key_from_canonical(canonical_sql, params_raw)
+                    key = cassette_key(canonical_sql, params_raw)
                     state.replay_queue[key].append(table)
                     state.recorded_schemas.setdefault(key, table.schema)
             self._replay_queue = state.replay_queue
             self._record_index = count_interactions(self._cassette_path)
 
-    def _make_key(self, canonical_sql: str, params: Any) -> tuple[str, str]:
-        """Make a hashable cassette key from canonical SQL and raw params."""
-        return (canonical_sql, params_to_cache_key(params, self._registry))
-
-    def _make_key_from_canonical(self, canonical_sql: str, params_raw: Any) -> tuple[str, str]:
-        """Make cassette key from already-canonical SQL and already-serialised params."""
-        return (canonical_sql, json.dumps(params_raw, sort_keys=True))
+    def _cassette_params(self, params: Any) -> Any:
+        """Serialise and scrub ``execute()`` params into the form the cassette stores."""
+        return apply_scrubbing(
+            serialise_params(params, self._registry),
+            self._scrub_keys_global,
+            self._scrub_keys_per_driver,
+            self._driver_name,
+            self._scrubber,
+        )
 
     def _record_interaction(
         self,
         canonical_sql: str,
-        params: Any,
+        params_raw: Any,
         table: pa.Table,
     ) -> pa.Table:
         """
@@ -235,14 +236,6 @@ class ReplayCursor:
         exactly what a later replay of the cassette will see.
         """
         table = scrub_result_table(table, self._scrub_result_keys)
-        params_raw = serialise_params(params, self._registry)
-        params_raw = apply_scrubbing(
-            params_raw,
-            self._scrub_keys_global,
-            self._scrub_keys_per_driver,
-            self._driver_name,
-            self._scrubber,
-        )
         with self._cassette_state.write_lock:
             # Index from the cassette on disk, not a per-cursor counter: another
             # cursor or connection on this cassette may have recorded since this
@@ -314,7 +307,8 @@ class ReplayCursor:
         self._result_consumed = False
         self._ensure_initialised()
         canonical = normalise_sql(operation, self._dialect)
-        key = self._make_key(canonical, parameters)
+        params_raw = self._cassette_params(parameters)
+        key = cassette_key(canonical, params_raw)
 
         if self._mode == "none":
             self._pending = self._load_from_queue(key, operation, canonical)
@@ -333,7 +327,7 @@ class ReplayCursor:
                     )
                 self._real_cursor.execute(operation, parameters, **kwargs)
                 table: pa.Table = self._real_cursor.fetch_arrow_table()
-                self._pending = self._record_interaction(canonical, parameters, table)
+                self._pending = self._record_interaction(canonical, params_raw, table)
             self._fetch_offset = 0
 
         elif self._mode == "new_episodes":
@@ -351,7 +345,7 @@ class ReplayCursor:
                     )
                 self._real_cursor.execute(operation, parameters, **kwargs)
                 new_table: pa.Table = self._real_cursor.fetch_arrow_table()
-                self._pending = self._record_interaction(canonical, parameters, new_table)
+                self._pending = self._record_interaction(canonical, params_raw, new_table)
             self._fetch_offset = 0
 
         elif self._mode == "all":
@@ -360,7 +354,7 @@ class ReplayCursor:
                 raise RuntimeError("ReplayCursor has no real cursor — cannot record in 'all' mode.")
             self._real_cursor.execute(operation, parameters, **kwargs)
             all_table: pa.Table = self._real_cursor.fetch_arrow_table()
-            self._pending = self._record_interaction(canonical, parameters, all_table)
+            self._pending = self._record_interaction(canonical, params_raw, all_table)
             self._fetch_offset = 0
 
         # Success: record executed state. Reached only if the mode branch above
@@ -420,7 +414,7 @@ class ReplayCursor:
         if self._mode == "none":
             self._ensure_initialised()
             canonical = normalise_sql(operation, self._dialect)
-            key = self._make_key(canonical, parameters)
+            key = cassette_key(canonical, self._cassette_params(parameters))
             with self._cassette_state.write_lock:
                 queue = self._replay_queue.get(key)
                 if queue:
