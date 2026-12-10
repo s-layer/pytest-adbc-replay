@@ -306,6 +306,69 @@ class TestScrubKeysIntegration:
         assert data.get("visible") == "v"
 
 
+class TestScrubbedParamsReplay:
+    """A query recorded with scrubbed params replays when run again with the real values."""
+
+    def test_scrub_key_recording_replays(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "scrubbed"
+        params = {"password": "secret123", "user": "alice"}
+        recorder = ReplayCursor(
+            real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        recorder.execute("SELECT 1", params)
+
+        replayer = ReplayCursor(
+            real_cursor=None, mode="none", cassette_path=cassette, scrub_keys_global=["password"]
+        )
+        replayer.execute("SELECT 1", params)
+        assert replayer.fetchall() == [(1,)]
+
+    def test_scrubber_recording_replays(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "scrubber"
+
+        def scrub(params: Any, driver_name: str | None) -> Any:
+            return {**params, "token": "XXX"}
+
+        recorder = ReplayCursor(
+            real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrubber=scrub,
+        )
+        recorder.execute("SELECT 1", {"token": "abc"})
+
+        replayer = ReplayCursor(
+            real_cursor=None, mode="none", cassette_path=cassette, scrubber=scrub
+        )
+        replayer.execute("SELECT 1", {"token": "abc"})
+        assert replayer.fetchall() == [(1,)]
+
+    def test_new_episodes_does_not_rerecord_a_scrubbed_query(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "new_episodes"
+        params = {"password": "secret123"}
+        recorder = ReplayCursor(
+            real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        recorder.execute("SELECT 1", params)
+
+        real = _make_mock_cursor(pa.table({"n": [2]}))
+        cursor = ReplayCursor(
+            real_cursor=real,
+            mode="new_episodes",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        cursor.execute("SELECT 1", params)
+        assert cursor.fetchall() == [(1,)]
+        real.execute.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # Pytester integration: adbc_scrubber fixture callable via plugin
 # ---------------------------------------------------------------------------
