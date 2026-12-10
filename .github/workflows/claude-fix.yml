@@ -24,8 +24,10 @@ jobs:
       # Python (UV_PYTHON, so Claude's later uv commands use it too), with the sync last so a dependency that won't install doesn't
       # stop the rest (fix.yml hands a failed setup to Claude rather than
       # stopping)
+      # (exported for this script too: a GITHUB_ENV value only reaches later steps)
       setup: |
-        echo "UV_PYTHON=3.11" >> "$GITHUB_ENV"
+        export UV_PYTHON=3.11
+        echo "UV_PYTHON=$UV_PYTHON" >> "$GITHUB_ENV"
         uv tool install prek
         curl -LsSf https://dbc.columnar.tech/install.sh | sh
         dbc install mysql
