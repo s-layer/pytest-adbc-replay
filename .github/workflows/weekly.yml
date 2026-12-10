@@ -116,7 +116,7 @@ jobs:
             # start a second fixer on a PR Claude has already worked on.
             labelled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$open_pr/events?per_page=100" --jq '[.[] | select(.event == "labeled" and .label.name == "claude-fix")] | length')
             if [ "$labelled" = 0 ]; then
-              gh pr edit "$open_pr" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label; create it in the repo."; exit 1; }
+              gh pr edit "$open_pr" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label (does it exist in the repo, and can the token edit PRs?); gh's error is above."; exit 1; }
             fi
             exit 0
           fi
@@ -138,7 +138,7 @@ jobs:
           **Failed run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
           ${NOTE}"
-          gh pr edit "$BRANCH" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label; create it in the repo."; exit 1; }
+          gh pr edit "$BRANCH" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label (does it exist in the repo, and can the token edit PRs?); gh's error is above."; exit 1; }
 
       # The checks above are continue-on-error so the PR step can run; fail the
       # run here so a break shows red in Actions.
