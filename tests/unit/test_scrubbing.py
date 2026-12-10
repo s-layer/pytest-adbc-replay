@@ -400,6 +400,27 @@ class TestScrubberFixturePytester:
         result = pytester.runpytest("-v")
         result.assert_outcomes(passed=1)
 
+    def test_non_callable_scrubber_fails_loudly(self, pytester: pytest.Pytester) -> None:
+        """A scrubber fixture that returns no callable errors instead of being skipped."""
+        pytester.makeconftest(
+            """
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def adbc_scrubber():
+                return {"password": "REDACTED"}
+            """
+        )
+        pytester.makepyfile(
+            """
+            def test_uses_replay(adbc_replay):
+                pass
+            """
+        )
+        result = pytester.runpytest()
+        result.assert_outcomes(errors=1)
+        result.stdout.fnmatch_lines(["*adbc_scrubber must return a callable or None, got dict*"])
+
     def test_scrub_keys_ini_sets_global_keys_on_session(self, pytester: pytest.Pytester) -> None:
         """adbc_scrub_keys ini key is parsed and stored as scrub_keys_global on ReplaySession."""
         pytester.makeini("[pytest]\nadbc_scrub_keys = token password\n")
