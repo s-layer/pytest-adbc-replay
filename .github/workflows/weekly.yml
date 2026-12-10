@@ -98,17 +98,26 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          if ! git diff --quiet uv.lock; then
-            git add uv.lock
-            git commit -m "chore: update uv.lock for weekly compatibility check"
+          if git diff --quiet uv.lock; then
+            # nothing to open a PR from: the break isn't a dependency moving
+            echo "::error::A check failed but uv.lock didn't change, so there is no PR to open; see the failed steps above."
+            exit 1
           fi
+          git add uv.lock
+          git commit -m "chore: update uv.lock for weekly compatibility check"
           # Claude's fixer pushes to this branch, so a same-day re-run must not
           # force-push over an open PR for it.
           open_pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq '.[0].number // empty')
           if [ -n "$open_pr" ]; then
             echo "PR #$open_pr is already open for $BRANCH; leaving it alone"
-            # an earlier run may have opened it but failed to label it
-            gh pr edit "$open_pr" --add-label claude-fix
+            # An earlier run may have opened it but failed to label it. The
+            # fixer drops the label when it finishes (whether or not it pushed),
+            # so re-add it only if the PR was never labelled, or a re-run would
+            # start a second fixer on a PR Claude has already worked on.
+            labelled=$(gh api "repos/$GITHUB_REPOSITORY/issues/$open_pr/events?per_page=100" --jq '[.[] | select(.event == "labeled" and .label.name == "claude-fix")] | length')
+            if [ "$labelled" = 0 ]; then
+              gh pr edit "$open_pr" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label (does it exist in the repo, and can the token edit PRs?); gh's error is above."; exit 1; }
+            fi
             exit 0
           fi
           git push --force origin "$BRANCH"
@@ -129,7 +138,7 @@ jobs:
           **Failed run:** ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
           ${NOTE}"
-          gh pr edit "$BRANCH" --add-label claude-fix
+          gh pr edit "$BRANCH" --add-label claude-fix || { echo "::error::Couldn't add the claude-fix label (does it exist in the repo, and can the token edit PRs?); gh's error is above."; exit 1; }
 
       # The checks above are continue-on-error so the PR step can run; fail the
       # run here so a break shows red in Actions.
