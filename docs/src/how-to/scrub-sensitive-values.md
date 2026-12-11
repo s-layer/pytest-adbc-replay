@@ -83,7 +83,10 @@ before it looks for a recording. A query you run with the real password matches 
 that stored `REDACTED`.
 
 With `adbc_auto_patch`, a patched `connect()` uses your `adbc_scrubber` and
-`adbc_param_serialisers` from the first test on, whether or not any test requests a fixture.
+`adbc_param_serialisers` in every test marked `adbc_cassette`, whether or not the test requests
+a fixture. Define each override once, in the rootdir `conftest.py` or a plugin: the session
+holds one of each, so a cassette test that sees a different one (from a subdirectory's
+`conftest.py`) fails at setup rather than recording without it.
 
 Keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
 changes between the recording run and the replay run, makes replay miss. Two queries whose params

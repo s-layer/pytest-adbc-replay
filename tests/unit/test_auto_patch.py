@@ -403,13 +403,82 @@ class TestAutoPatchUsesSessionFixtures:
             @pytest.mark.adbc_cassette("bad_scrubber")
             def test_anything():
                 pass
+
+            def test_unmarked_is_unaffected():
+                pass
             """
         )
 
         result = pytester.runpytest("--adbc-record=once")
 
-        result.assert_outcomes(errors=1)
+        result.assert_outcomes(errors=1, passed=1)
         result.stdout.fnmatch_lines(["*adbc_scrubber must return a callable or None*"])
+
+    def test_a_subdirectory_scrubber_is_not_skipped(self, pytester: pytest.Pytester) -> None:
+        """
+        A scrubber only a later cassette test sees stops that test instead of being skipped.
+
+        ``adbc_replay`` is built once, for the first cassette test, which here sees no
+        scrubber. The ``z_sub`` test (collected after the root file) sees one, so it must
+        fail rather than record its secret with the session built without it.
+        """
+        pytester.makeini("[pytest]\nadbc_auto_patch = adbc_driver_sqlite.dbapi\n")
+        pytester.makepyfile(
+            test_a_first="""
+            import pytest
+            import adbc_driver_sqlite.dbapi as driver
+
+            @pytest.mark.adbc_cassette("first")
+            def test_first():
+                driver.connect().cursor().execute("SELECT 1")
+            """
+        )
+        sub = pytester.mkpydir("z_sub")
+        (sub / "conftest.py").write_text(
+            "import pytest\n\n\n"
+            '@pytest.fixture(scope="session")\n'
+            "def adbc_scrubber():\n"
+            "    return lambda params, driver_name: ['REDACTED']\n",
+            encoding="utf-8",
+        )
+        (sub / "test_b_secret.py").write_text(
+            "import pytest\n"
+            "import adbc_driver_sqlite.dbapi as driver\n\n\n"
+            '@pytest.mark.adbc_cassette("secret")\n'
+            "def test_secret():\n"
+            "    driver.connect().cursor().execute('SELECT length(?)', ['hunter2'])\n",
+            encoding="utf-8",
+        )
+
+        result = pytester.runpytest("--adbc-record=once", "-v")
+
+        result.assert_outcomes(passed=1, errors=1)
+        result.stdout.fnmatch_lines(
+            [
+                "*test_first PASSED*",
+                "*test_secret ERROR*",
+                "*different adbc_scrubber or adbc_param_serialisers*",
+            ]
+        )
+        cassettes = pytester.path / "tests" / "cassettes"
+        texts = [p.read_bytes() for p in cassettes.rglob("*") if p.is_file()]
+        assert not any(b"hunter2" in text for text in texts)
+
+    def test_unmarked_tests_do_not_build_the_fixtures(self, pytester: pytest.Pytester) -> None:
+        """With auto-patch set, a run of tests without a cassette marker builds nothing."""
+        pytester.makeini("[pytest]\nadbc_auto_patch = adbc_driver_sqlite.dbapi\n")
+        pytester.makeconftest(
+            """
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def adbc_scrubber():
+                raise AssertionError("adbc_scrubber was built for an unmarked test")
+            """
+        )
+        pytester.makepyfile("def test_pass(): pass")
+
+        pytester.runpytest().assert_outcomes(passed=1)
 
     def test_without_auto_patch_the_fixtures_are_not_built(self, pytester: pytest.Pytester) -> None:
         """A suite that doesn't set adbc_auto_patch never resolves the fixtures."""

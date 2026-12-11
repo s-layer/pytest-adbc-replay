@@ -36,11 +36,15 @@ class _AutoPatchState:
         session: The ReplaySession patched connections are made from. Built from config
             at session start, then replaced by the adbc_replay fixture's session, which
             also carries the serialisers and scrubber. The autouse
-            _adbc_auto_patch_session fixture resolves adbc_replay before the first test.
+            _adbc_auto_patch_session fixture resolves adbc_replay for each cassette test.
+        built_with: The ``(adbc_scrubber, adbc_param_serialisers)`` values the
+            adbc_replay session was built with, so a cassette test that sees other
+            overrides is stopped rather than recorded without them.
     """
 
     current_item: pytest.Item | None = None
     session: ReplaySession | None = None
+    built_with: tuple[object, object] | None = None
 
 
 _auto_patch_state = _AutoPatchState()
@@ -313,13 +317,16 @@ def _build_session_from_config(
 def pytest_sessionstart(session: pytest.Session) -> None:
     """Monkeypatch ADBC driver connect() for each driver in adbc_auto_patch."""
     driver_names: list[str] = cast("list[str]", session.config.getini("adbc_auto_patch"))
+    # A new run builds its own adbc_replay session (an in-process pytester run, say).
+    _auto_patch_state.built_with = None
 
     if not driver_names:
         return
 
-    # Initialize the session state eagerly from config, for a connect() made before
-    # the first test. The autouse _adbc_auto_patch_session fixture replaces it with
-    # the adbc_replay fixture's session, which includes param_serialisers/scrubber.
+    # Initialize the session state eagerly from config, for a connect() made outside
+    # a cassette test. The autouse _adbc_auto_patch_session fixture replaces it with
+    # the adbc_replay fixture's session, which includes param_serialisers/scrubber,
+    # before the first cassette test's own fixtures run.
     patch_session = _build_session_from_config(session.config)
     _auto_patch_state.session = patch_session
 
@@ -518,27 +525,50 @@ def adbc_replay(
     session = _build_session_from_config(
         request.config, param_serialisers=adbc_param_serialisers, scrubber=adbc_scrubber
     )
+    _auto_patch_state.built_with = (adbc_scrubber, adbc_param_serialisers)
     # Replace the session built at session start: this one also has the serialisers
     # and scrubber, which patched connect() calls must use too.
     _auto_patch_state.session = session
     return session
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(autouse=True)
 def _adbc_auto_patch_session(request: pytest.FixtureRequest) -> None:  # pyright: ignore[reportUnusedFunction]
     """
-    With ``adbc_auto_patch`` set, build the ``adbc_replay`` session before any test runs.
+    With ``adbc_auto_patch`` set, give each cassette test the ``adbc_replay`` session.
 
     Patched ``connect()`` calls read their session from ``_auto_patch_state``, which
     only the ``adbc_replay`` fixture fills with the ``adbc_scrubber`` and
-    ``adbc_param_serialisers`` values. Resolving it here, once, means a suite that
-    relies on auto-patch alone, requesting no fixture, still scrubs and serialises
-    as configured. As an autouse session fixture it is set up before the session
-    fixtures a test requests, so a session-scoped connection fixture gets it too.
-    Without ``adbc_auto_patch`` it does nothing.
+    ``adbc_param_serialisers`` values. Resolving it here means a test that relies on
+    auto-patch alone, requesting no fixture, still scrubs and serialises as
+    configured. As an autouse fixture it runs before the test's other
+    function-scoped fixtures, so a connection one of them opens gets it too.
+
+    ``adbc_replay`` is session-scoped, so it holds the overrides the first cassette
+    test sees. A later cassette test that sees other overrides (one defined in a
+    subdirectory's ``conftest.py``, say) fails at setup, rather than recording with
+    the wrong scrubber. Tests without ``@pytest.mark.adbc_cassette``, and runs
+    without ``adbc_auto_patch``, build nothing.
     """
-    if request.config.getini("adbc_auto_patch"):
-        request.getfixturevalue("adbc_replay")
+    if not request.config.getini("adbc_auto_patch"):
+        return
+    if request.node.get_closest_marker("adbc_cassette") is None:
+        return
+    request.getfixturevalue("adbc_replay")
+    scrubber: object = request.getfixturevalue("adbc_scrubber")
+    serialisers: object = request.getfixturevalue("adbc_param_serialisers")
+    built_with = _auto_patch_state.built_with
+    if built_with is not None and (
+        built_with[0] is not scrubber or built_with[1] is not serialisers
+    ):
+        pytest.fail(
+            "adbc_auto_patch: this test sees a different adbc_scrubber or "
+            "adbc_param_serialisers fixture than the one the adbc_replay session was "
+            "built with, for the first cassette test in the run. adbc_replay is "
+            "session-scoped and holds one of each, so define these overrides once, in "
+            "the rootdir conftest.py or a plugin.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture

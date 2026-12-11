@@ -108,7 +108,8 @@ Return the modified dict to replace the params, or return `None` to leave the co
 params unchanged.
 
 If the fixture returns anything other than a callable or `None`, such as a dict of keys, the
-`adbc_replay` fixture raises `TypeError` and every test that uses it errors. A wrong return value
+`adbc_replay` fixture raises `TypeError` and every test that uses it errors (with
+`adbc_auto_patch`, every test marked `adbc_cassette`). A wrong return value
 is never ignored, since that would write the values you meant to hide into the cassette.
 
 **Override:**
