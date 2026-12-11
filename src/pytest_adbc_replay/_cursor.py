@@ -143,15 +143,16 @@ class ReplayCursor:
         # DBAPI2 fetchmany() default batch size — read/write to match real
         # ADBC's writable Cursor.arraysize property.
         self._arraysize: int = 1
-        # Per-result consumption state for the NEW strict fetch methods only
-        # (fetch_record_batch/fetch_arrow/fetch_df/fetch_polars). Existing
-        # permissive methods do not read these. Reset at the end of execute().
+        # Per-result state, cleared at the start of each execute(). _executed:
+        # a result exists to fetch. _result_consumed: some fetch has read it;
+        # every fetch sets it, and only fetch_arrow() checks it. _arrow_consumed:
+        # fetch_arrow() has handed out its single stream.
         self._executed: bool = False
         self._arrow_consumed: bool = False
         self._result_consumed: bool = False
         # Lazy init flag — cassette is scanned on first execute() call
         self._initialised: bool = False
-        # Ordered-queue replay: key -> deque of pa.Table results (CASS-06). Replaced
+        # Ordered-queue replay: key -> deque of pa.Table results. Replaced
         # on first execute() by the queue shared with the test's other cursors.
         self._replay_queue: dict[tuple[str, str], deque[pa.Table]] = defaultdict(deque)
         # State shared with every cursor writing this cassette in this test: the
@@ -243,8 +244,8 @@ class ReplayCursor:
 
         Three-way selection (shared by _load_from_queue and adbc_execute_schema):
         directory-missing / empty-directory / interaction-missing. Carries only
-        raw/normalised SQL and the cassette path — never recorded row data or
-        param values (T-03-01).
+        raw/normalised SQL and the cassette path, never recorded row data or
+        param values, which may be sensitive.
         """
         if not self._config.cassette_path.exists():
             raise CassetteMissError.directory_missing(
@@ -288,7 +289,8 @@ class ReplayCursor:
         # this execute() (e.g. CassetteMissError on a replay miss, or a real-
         # driver error while recording) cannot leave stale rows behind for a
         # later fetch* call. Mirrors real ADBC, whose execute() clears the
-        # previous result before running. On success these are re-set below.
+        # previous result before running. On success the end of this method
+        # marks the cursor executed.
         self._executed = False
         self._pending = pa.table({})
         self._fetch_offset = 0
@@ -305,7 +307,6 @@ class ReplayCursor:
 
         if self._config.mode == "none":
             self._pending = self._load_from_queue(key, operation, canonical, query_index)
-            self._fetch_offset = 0
 
         elif self._config.mode == "once":
             if self._cassette_state.once_replay:
@@ -321,7 +322,6 @@ class ReplayCursor:
                 self._real_cursor.execute(operation, parameters, **kwargs)
                 table: pa.Table = self._real_cursor.fetch_arrow_table()
                 self._pending = self._record_interaction(canonical, params_raw, table)
-            self._fetch_offset = 0
 
         elif self._config.mode == "new_episodes":
             with self._cassette_state.write_lock:
@@ -339,7 +339,6 @@ class ReplayCursor:
                 self._real_cursor.execute(operation, parameters, **kwargs)
                 new_table: pa.Table = self._real_cursor.fetch_arrow_table()
                 self._pending = self._record_interaction(canonical, params_raw, new_table)
-            self._fetch_offset = 0
 
         elif self._config.mode == "all":
             # 'all' mode: cassette dir was wiped in _ensure_initialised on first call
@@ -348,15 +347,11 @@ class ReplayCursor:
             self._real_cursor.execute(operation, parameters, **kwargs)
             all_table: pa.Table = self._real_cursor.fetch_arrow_table()
             self._pending = self._record_interaction(canonical, params_raw, all_table)
-            self._fetch_offset = 0
 
-        # Success: record executed state. Reached only if the mode branch above
-        # did not raise (no early return on any branch), so a failed execute()
-        # leaves the up-front cleared state intact rather than this success state.
+        # Reached only if the mode branch above did not raise, so a failed
+        # execute() leaves the state cleared at the top.
         self._executed = True
         self._last_executed_key = key
-        self._arrow_consumed = False
-        self._result_consumed = False
 
     def executemany(self, operation: str, seq_of_parameters: Any) -> None:
         """Execute a query with multiple parameter sets."""
@@ -371,7 +366,7 @@ class ReplayCursor:
         Record mode: delegate to the real cursor (DDL side effects are baked into
         subsequently recorded SELECT results). Replay mode: silent no-op — the
         script's effects are already captured in the cassette and there is no live
-        connection to run against. Writes nothing to the cassette (DBAPI-07).
+        connection to run against. Writes nothing to the cassette.
         """
         if self._config.mode == "none":
             return  # replay: silent no-op
@@ -380,7 +375,7 @@ class ReplayCursor:
         self._real_cursor.executescript(operation)
 
     # -----------------------------------------------------------------------
-    # ADBC extension methods (ADBCX-01..04).
+    # ADBC extension methods.
     #
     # Guiding principle: record mode delegates to the real cursor; replay mode
     # derives from the cassette where possible, no-ops where safe, or raises an
@@ -391,12 +386,13 @@ class ReplayCursor:
 
     def adbc_execute_schema(self, operation: str, parameters: Any = None) -> pa.Schema:
         """
-        Return the result schema for a query without executing it (ADBCX-02).
+        Return the result schema for a query without executing it.
 
         Replay: derive the schema from the matching recorded result table. PEEK
         the front of the replay queue first — this does NOT consume the queue or
         disturb _pending / _fetch_offset, so a schema-before-execute() call leaves
-        the recorded rows intact for a later execute() (D-02 LOCKED). If the queue
+        the recorded rows intact for a later execute(), as in ADBC, where this
+        call does not run the query. If the queue
         is empty because execute() already drained this query's single recorded
         interaction, fall back to the just-executed _pending result's schema, so
         the common execute()-then-adbc_execute_schema() ordering works the way it
@@ -432,7 +428,7 @@ class ReplayCursor:
 
     def adbc_cancel(self) -> None:
         """
-        Cancel the in-progress operation (ADBCX-03).
+        Cancel the in-progress operation.
 
         Replay: safe no-op returning None (nothing is running). Record: delegate
         to the real cursor's adbc_cancel.
@@ -445,10 +441,10 @@ class ReplayCursor:
 
     def adbc_prepare(self, operation: str) -> pa.Schema | None:
         """
-        Prepare a query, returning its bind-parameter schema (ADBCX-03).
+        Prepare a query, returning its bind-parameter schema.
 
         Replay: pure no-op returning None — preparation is implicit and None is
-        always a valid return (D-04 LOCKED; no schema derivation). Record:
+        always a valid ADBC return (the driver may not know the schema). Record:
         delegate to the real cursor's adbc_prepare and return its result.
         """
         if self._config.mode == "none":
@@ -468,7 +464,7 @@ class ReplayCursor:
         temporary: bool = False,
     ) -> int:
         """
-        Ingest a table of Arrow data into the database (ADBCX-04).
+        Ingest a table of Arrow data into the database.
 
         Replay: raises NotSupportedError — ingest writes data to a live database,
         which a cassette cannot reconstruct. Record: delegate to the real cursor
@@ -494,7 +490,7 @@ class ReplayCursor:
         self, operation: str, parameters: Any = None
     ) -> tuple[list[bytes], pa.Schema]:
         """
-        Execute a query returning distributed result partitions (ADBCX-04).
+        Execute a query returning distributed result partitions.
 
         Replay: raises NotSupportedError — partitions stream live distributed
         results that a cassette cannot reconstruct. Record: delegate to the real
@@ -513,7 +509,7 @@ class ReplayCursor:
 
     def adbc_read_partition(self, partition: bytes) -> None:
         """
-        Read a single distributed result partition (ADBCX-04).
+        Read a single distributed result partition.
 
         Replay: raises NotSupportedError — there is no live partition stream to
         read; a cassette cannot reconstruct it. Record: delegate to the real
@@ -531,20 +527,20 @@ class ReplayCursor:
         self._real_cursor.adbc_read_partition(partition)
 
     def nextset(self) -> None:
-        """Move to the next result set — not supported (DBAPI2, DBAPI-02)."""
+        """Move to the next result set — not supported (DBAPI2)."""
         raise NotSupportedError("Cursor.nextset")
 
     def callproc(self, procname: str, parameters: Any) -> None:
-        """Call a stored procedure — not supported (DBAPI2, DBAPI-06)."""
+        """Call a stored procedure — not supported (DBAPI2)."""
         raise NotSupportedError("Cursor.callproc")
 
     def setinputsizes(self, sizes: Any) -> None:
-        """Preallocate parameter memory — no-op in replay, delegates in record (DBAPI-05)."""
+        """Preallocate parameter memory — no-op in replay, delegates in record."""
         if self._real_cursor is not None:
             self._real_cursor.setinputsizes(sizes)
 
     def setoutputsize(self, size: Any, column: Any = None) -> None:
-        """Preallocate result memory — no-op in replay, delegates in record (DBAPI-05)."""
+        """Preallocate result memory — no-op in replay, delegates in record."""
         if self._real_cursor is not None:
             self._real_cursor.setoutputsize(size, column)
 
@@ -558,31 +554,19 @@ class ReplayCursor:
         return self._pending
 
     # -----------------------------------------------------------------------
-    # Arrow & DataFrame fetch methods (FETCH-01..05) + legacy DBAPI fetches.
+    # Arrow & DataFrame fetch methods and the DBAPI fetches.
     #
-    # Strict-vs-lenient reconciliation (Phase 4 / PARITY-01, D-02):
+    # Before execute(), every fetch raises ProgrammingError, as in ADBC.
     #
-    # Dimension 1 (pre-execute) — FIXED. ALL fetch methods now share one
-    # uniform pre-execute contract via _require_executed(): calling any of
-    # fetch_arrow_table/fetchall/fetchone/fetchmany (and fetchallarrow, which
-    # inherits the guard through its fetch_arrow_table() delegation), plus the
-    # strict fetch_record_batch/fetch_arrow/fetch_df/fetch_polars methods,
-    # before execute() raises ProgrammingError, matching real ADBC.
-    #
-    # Dimension 2 (re-consumption) — intentionally left LENIENT. The
-    # materialized _pending table makes the legacy fetches re-readable, unlike
-    # real ADBC's consume-once stream. Faithful single-stream simulation is
-    # awkward under this model, so it is documented as a known deviation in
-    # DOC-01 (docs/src/reference/cursor-surface.md) rather than enforced here.
-    #
-    # Note: every fetch (legacy and strict) sets _result_consumed so that
-    # fetch_arrow()'s "must be called before any other consumer" guard holds
-    # uniformly. The legacy fetches only SET this flag; they do not CHECK it,
-    # so they remain re-readable (Dimension 2 leniency is preserved).
+    # After it, the result stays re-readable: it is a materialised table, not
+    # ADBC's consume-once stream, so fetchall() twice returns the rows twice.
+    # docs/src/reference/cursor-surface.md lists this as a known difference.
+    # fetch_arrow() is the exception: like ADBC, it works once, and only before
+    # any other fetch, which is why every fetch sets _result_consumed.
     # -----------------------------------------------------------------------
 
     def _require_executed(self, method_name: str) -> None:
-        """Raise ADBC's ProgrammingError if called before execute() (D4)."""
+        """Raise ADBC's ProgrammingError if called before execute()."""
         if not self._executed:
             raise ProgrammingError(
                 f"Cannot {method_name}() before execute()",
@@ -590,17 +574,17 @@ class ReplayCursor:
             )
 
     def fetch_record_batch(self) -> pa.RecordBatchReader:
-        """Fetch the recorded result as a pyarrow.RecordBatchReader (FETCH-01)."""
+        """Fetch the recorded result as a pyarrow.RecordBatchReader."""
         self._require_executed("fetch_record_batch")
         self._result_consumed = True
         return self._pending.to_reader()
 
     def fetch_arrow(self) -> object:
         """
-        Fetch the recorded result as a raw __arrow_c_stream__ PyCapsule (FETCH-02 / D5).
+        Fetch the recorded result as a raw __arrow_c_stream__ PyCapsule.
 
         Reproduces ADBC's single-consumption contract: can only be called once,
-        and must be called before any other method that consumes data (D4).
+        and must be called before any other method that consumes data.
         """
         self._require_executed("fetch_arrow")
         if self._arrow_consumed:
@@ -618,12 +602,12 @@ class ReplayCursor:
         return self._pending.__arrow_c_stream__()
 
     def fetchallarrow(self) -> pa.Table:
-        """Silent alias of fetch_arrow_table() (FETCH-03 / D3) — no warning, lenient."""
+        """Alias of fetch_arrow_table(), without the deprecation warning ADBC gives."""
         return self.fetch_arrow_table()
 
     def fetch_df(self) -> object:
         """
-        Fetch the recorded result as a pandas.DataFrame (FETCH-04).
+        Fetch the recorded result as a pandas.DataFrame.
 
         Lazily imports pandas inside the method (no module-level import, no
         packaging extra). Raises an actionable error naming pandas if absent.
@@ -643,7 +627,7 @@ class ReplayCursor:
 
     def fetch_polars(self) -> object:
         """
-        Fetch the recorded result as a polars.DataFrame (FETCH-05).
+        Fetch the recorded result as a polars.DataFrame.
 
         Lazily imports polars inside the method (no module-level import, no
         packaging extra). Raises an actionable error naming polars if absent.
@@ -738,10 +722,8 @@ class ReplayCursor:
         """
         Index of the next row to fetch, or None before execute() (DBAPI2).
 
-        ADBC-accurate semantics: None only before execute(); 0 immediately after
-        execute() (before any fetch); N after N rows consumed. This INTENTIONALLY
-        diverges from the literal REQUIREMENTS/ROADMAP wording "None before the
-        first fetch" — real ADBC returns 0 (not None) post-execute pre-fetch.
+        As in ADBC: None only before execute(); 0 right after execute(), before
+        any fetch; N after N rows have been fetched.
         """
         return None if not self._executed else self._fetch_offset
 
@@ -753,12 +735,12 @@ class ReplayCursor:
     @property
     def adbc_statement(self) -> Any:  # real type: adbc_driver_manager.AdbcStatement
         """
-        The underlying ADBC statement (ADBCX-04).
+        The underlying ADBC statement.
 
-        Replay: raises NotSupportedError — there is no live statement to expose.
-        This intentional raise is NOT a bare AttributeError, so it satisfies the
-        Phase 4 PARITY-01 introspection test (D-06). Record: return the real
-        cursor's adbc_statement.
+        Replay: raises NotSupportedError, since there is no live statement to
+        expose. It is a NotSupportedError rather than an AttributeError, so the
+        caller learns why it is unavailable rather than that it does not exist. Record:
+        return the real cursor's adbc_statement.
         """
         if self._config.mode == "none":
             raise NotSupportedError(

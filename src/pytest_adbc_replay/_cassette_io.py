@@ -29,7 +29,7 @@ def interaction_file_paths(
     """
     Return (sql_path, arrow_path, params_path) for interaction at given index.
 
-    File naming (CASS-02):
+    File naming:
         {index:03d}_query.sql    — canonical SQL (pretty-printed, UTF-8 text)
         {index:03d}_result.arrow — Arrow IPC file (schema + tabular data)
         {index:03d}_params.json  — JSON-serialised parameters (null when absent)
