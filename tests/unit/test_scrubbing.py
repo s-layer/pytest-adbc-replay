@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from pathlib import Path  # noqa: TC003
 from typing import Any
-from unittest.mock import MagicMock
 
 import pyarrow as pa
 import pytest  # noqa: TC002
 
 from pytest_adbc_replay._cassette_io import interaction_file_paths
-from pytest_adbc_replay._cursor import ReplayCursor, _apply_config_scrubbing, apply_scrubbing
+from pytest_adbc_replay._cursor import _apply_config_scrubbing, apply_scrubbing
+from tests.unit.helpers import make_cursor, mock_real_cursor
 
 # ---------------------------------------------------------------------------
 # Unit tests for _apply_config_scrubbing
@@ -83,9 +83,9 @@ class TestApplyScrubbing:
 
     def test_fixture_scrubber_called_after_config(self) -> None:
         """Config scrubbing runs first; fixture receives already-scrubbed params."""
-        calls: list[tuple[Any, str]] = []
+        calls: list[tuple[Any, str | None]] = []
 
-        def scrubber(p: Any, driver_name: str) -> Any:
+        def scrubber(p: Any, driver_name: str | None) -> Any:
             calls.append((p, driver_name))
             return p
 
@@ -101,7 +101,7 @@ class TestApplyScrubbing:
     def test_fixture_returning_none_keeps_config_result(self) -> None:
         """Fixture returning None -> config-scrubbed params written unchanged."""
 
-        def scrubber(p: Any, driver_name: str) -> None:
+        def scrubber(p: Any, driver_name: str | None) -> None:
             return None
 
         params: dict[str, Any] = {"token": "abc", "x": 1}
@@ -111,7 +111,7 @@ class TestApplyScrubbing:
     def test_fixture_returning_dict_wins(self) -> None:
         """Fixture return value replaces config-scrubbed params."""
 
-        def scrubber(p: Any, driver_name: str) -> dict[str, Any]:
+        def scrubber(p: Any, driver_name: str | None) -> dict[str, Any]:
             return {"custom": "CUSTOM_REDACTED"}
 
         params: dict[str, Any] = {"token": "abc", "x": 1}
@@ -128,9 +128,9 @@ class TestApplyScrubbing:
         assert result is None
 
     def test_fixture_receives_driver_name(self) -> None:
-        received: list[str] = []
+        received: list[str | None] = []
 
-        def scrubber(p: Any, driver_name: str) -> Any:
+        def scrubber(p: Any, driver_name: str | None) -> Any:
             received.append(driver_name)
             return p
 
@@ -143,13 +143,6 @@ class TestApplyScrubbing:
 # ---------------------------------------------------------------------------
 
 
-def _make_mock_cursor(result_table: pa.Table) -> MagicMock:
-    """Create a mock ADBC cursor that returns the given table from fetch_arrow_table()."""
-    mock = MagicMock()
-    mock.fetch_arrow_table.return_value = result_table
-    return mock
-
-
 class TestScrubKeysIntegration:
     """End-to-end scrubbing pipeline: params written to cassette JSON are scrubbed."""
 
@@ -157,9 +150,9 @@ class TestScrubKeysIntegration:
         """Global adbc_scrub_keys key causes value to appear as REDACTED in cassette JSON."""
         cassette = tmp_path / "test_global_scrub"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -179,9 +172,9 @@ class TestScrubKeysIntegration:
         """Per-driver scrub key only redacts params for the matching driver."""
         cassette = tmp_path / "test_per_driver"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -199,9 +192,9 @@ class TestScrubKeysIntegration:
         """Per-driver scrub key for driver A does not redact params for driver B."""
         cassette = tmp_path / "test_wrong_driver"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -218,9 +211,9 @@ class TestScrubKeysIntegration:
         """None params (no parameters) are written as JSON null — not touched by scrubbing."""
         cassette = tmp_path / "test_none_params"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -237,7 +230,7 @@ class TestScrubKeysIntegration:
         """adbc_scrubber callable is invoked with (params, driver_name) during record."""
         cassette = tmp_path / "test_scrubber_called"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
         calls: list[tuple[Any, str | None]] = []
 
@@ -245,7 +238,7 @@ class TestScrubKeysIntegration:
             calls.append((params, driver_name))
             return params
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -263,13 +256,13 @@ class TestScrubKeysIntegration:
         """adbc_scrubber return value replaces the config-scrubbed params in cassette."""
         cassette = tmp_path / "test_scrubber_return_wins"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
         def scrubber(params: Any, driver_name: str | None) -> dict[str, Any]:
             # Return a completely custom dict, ignoring config-scrubbed result
             return {"custom_key": "CUSTOM_REDACTED"}
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -287,9 +280,9 @@ class TestScrubKeysIntegration:
         """Global keys and per-driver keys are unioned for scrubbing."""
         cassette = tmp_path / "test_combined_keys"
         result_table = pa.table({"n": [1]})
-        mock_cursor = _make_mock_cursor(result_table)
+        mock_cursor = mock_real_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -304,6 +297,69 @@ class TestScrubKeysIntegration:
         assert data.get("token") == "REDACTED"
         assert data.get("account_id") == "REDACTED"
         assert data.get("visible") == "v"
+
+
+class TestScrubbedParamsReplay:
+    """A query recorded with scrubbed params replays when run again with the real values."""
+
+    def test_scrub_key_recording_replays(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "scrubbed"
+        params = {"password": "secret123", "user": "alice"}
+        recorder = make_cursor(
+            real_cursor=mock_real_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        recorder.execute("SELECT 1", params)
+
+        replayer = make_cursor(
+            real_cursor=None, mode="none", cassette_path=cassette, scrub_keys_global=["password"]
+        )
+        replayer.execute("SELECT 1", params)
+        assert replayer.fetchall() == [(1,)]
+
+    def test_scrubber_recording_replays(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "scrubber"
+
+        def scrub(params: Any, driver_name: str | None) -> Any:
+            return {**params, "token": "XXX"}
+
+        recorder = make_cursor(
+            real_cursor=mock_real_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrubber=scrub,
+        )
+        recorder.execute("SELECT 1", {"token": "abc"})
+
+        replayer = make_cursor(
+            real_cursor=None, mode="none", cassette_path=cassette, scrubber=scrub
+        )
+        replayer.execute("SELECT 1", {"token": "abc"})
+        assert replayer.fetchall() == [(1,)]
+
+    def test_new_episodes_does_not_rerecord_a_scrubbed_query(self, tmp_path: Path) -> None:
+        cassette = tmp_path / "new_episodes"
+        params = {"password": "secret123"}
+        recorder = make_cursor(
+            real_cursor=mock_real_cursor(pa.table({"n": [1]})),
+            mode="once",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        recorder.execute("SELECT 1", params)
+
+        real = mock_real_cursor(pa.table({"n": [2]}))
+        cursor = make_cursor(
+            real_cursor=real,
+            mode="new_episodes",
+            cassette_path=cassette,
+            scrub_keys_global=["password"],
+        )
+        cursor.execute("SELECT 1", params)
+        assert cursor.fetchall() == [(1,)]
+        real.execute.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -336,6 +392,27 @@ class TestScrubberFixturePytester:
         )
         result = pytester.runpytest("-v")
         result.assert_outcomes(passed=1)
+
+    def test_non_callable_scrubber_fails_loudly(self, pytester: pytest.Pytester) -> None:
+        """A scrubber fixture that returns no callable errors instead of being skipped."""
+        pytester.makeconftest(
+            """
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def adbc_scrubber():
+                return {"password": "REDACTED"}
+            """
+        )
+        pytester.makepyfile(
+            """
+            def test_uses_replay(adbc_replay):
+                pass
+            """
+        )
+        result = pytester.runpytest()
+        result.assert_outcomes(errors=1)
+        result.stdout.fnmatch_lines(["*adbc_scrubber must return a callable or None, got dict*"])
 
     def test_scrub_keys_ini_sets_global_keys_on_session(self, pytester: pytest.Pytester) -> None:
         """adbc_scrub_keys ini key is parsed and stored as scrub_keys_global on ReplaySession."""

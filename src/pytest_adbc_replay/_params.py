@@ -5,11 +5,33 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, time
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any, NotRequired, TypeAlias, TypedDict, cast
 from uuid import UUID
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
 
-class _NoDefaultSerialisers(dict):  # type: ignore[type-arg]
+
+class SerialiserHandler(TypedDict):
+    """
+    How to store one parameter type in a cassette, for the ``adbc_param_serialisers`` fixture.
+
+    Attributes:
+        serialise: Turns a value of the type into something ``json.dumps`` accepts. Its
+            result is written to the ``.json`` file and is part of the key a query is
+            matched on, so it must give the same output for the same value every run.
+        deserialise: Accepted for compatibility and never called. Replay matches queries
+            on the serialised form and never rebuilds the Python values.
+    """
+
+    serialise: Callable[[Any], Any]
+    deserialise: NotRequired[Callable[[Any], Any]]
+
+
+SerialiserRegistry: TypeAlias = dict[type[Any], SerialiserHandler]
+
+
+class _NoDefaultSerialisers(SerialiserRegistry):
     """
     Sentinel dict subclass.
 
@@ -21,18 +43,18 @@ class _NoDefaultSerialisers(dict):  # type: ignore[type-arg]
         → build_registry returns {MyType: handler}  (no built-ins)
     """
 
-    def __or__(self, other: dict) -> _NoDefaultSerialisers:  # type: ignore[override]
-        return _NoDefaultSerialisers(other)
+    def __or__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return _NoDefaultSerialisers({**self, **other})
 
-    def __ror__(self, other: dict) -> _NoDefaultSerialisers:  # type: ignore[override]
-        return _NoDefaultSerialisers(other)
+    def __ror__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return _NoDefaultSerialisers({**other, **self})
 
 
 NO_DEFAULT_SERIALISERS: _NoDefaultSerialisers = _NoDefaultSerialisers()
 
 
 # ---------------------------------------------------------------------------
-# Built-in serialise/deserialise helpers with explicit types
+# Built-in serialisers
 # ---------------------------------------------------------------------------
 
 
@@ -40,75 +62,54 @@ def _ser_datetime(v: datetime) -> dict[str, str]:
     return {"__type__": "datetime", "value": v.isoformat()}
 
 
-def _des_datetime(d: dict[str, Any]) -> datetime:
-    return datetime.fromisoformat(str(d["value"]))
-
-
 def _ser_date(v: date) -> dict[str, str]:
     return {"__type__": "date", "value": v.isoformat()}
-
-
-def _des_date(d: dict[str, Any]) -> date:
-    return date.fromisoformat(str(d["value"]))
 
 
 def _ser_time(v: time) -> dict[str, str]:
     return {"__type__": "time", "value": v.isoformat()}
 
 
-def _des_time(d: dict[str, Any]) -> time:
-    return time.fromisoformat(str(d["value"]))
-
-
 def _ser_decimal(v: Decimal) -> dict[str, str]:
     return {"__type__": "Decimal", "value": str(v)}
-
-
-def _des_decimal(d: dict[str, Any]) -> Decimal:
-    return Decimal(str(d["value"]))
 
 
 def _ser_bytes(v: bytes) -> dict[str, str]:
     return {"__type__": "bytes", "value": v.hex()}
 
 
-def _des_bytes(d: dict[str, Any]) -> bytes:
-    return bytes.fromhex(str(d["value"]))
-
-
 def _ser_uuid(v: UUID) -> dict[str, str]:
     return {"__type__": "UUID", "value": str(v)}
 
 
-def _des_uuid(d: dict[str, Any]) -> UUID:
-    return UUID(str(d["value"]))
-
-
 # Built-in type registry — covers the most common non-JSON-native Python types.
-# Note: datetime must appear before date because datetime is a subclass of date.
-_BUILTIN_SERIALISERS: dict[type[Any], dict[str, Any]] = {
-    datetime: {"serialise": _ser_datetime, "deserialise": _des_datetime},
-    date: {"serialise": _ser_date, "deserialise": _des_date},
-    time: {"serialise": _ser_time, "deserialise": _des_time},
-    Decimal: {"serialise": _ser_decimal, "deserialise": _des_decimal},
-    bytes: {"serialise": _ser_bytes, "deserialise": _des_bytes},
-    UUID: {"serialise": _ser_uuid, "deserialise": _des_uuid},
-}
-
-# Lookup: __type__ string -> deserialise callable
-_BUILTIN_TYPE_TAGS: dict[str, Any] = {
-    "datetime": _des_datetime,
-    "date": _des_date,
-    "time": _des_time,
-    "Decimal": _des_decimal,
-    "bytes": _des_bytes,
-    "UUID": _des_uuid,
+_BUILTIN_SERIALISERS: SerialiserRegistry = {
+    datetime: {"serialise": _ser_datetime},
+    date: {"serialise": _ser_date},
+    time: {"serialise": _ser_time},
+    Decimal: {"serialise": _ser_decimal},
+    bytes: {"serialise": _ser_bytes},
+    UUID: {"serialise": _ser_uuid},
 }
 
 
-def build_registry(
-    user_serialisers: dict[type[Any], dict[str, Any]] | None,
-) -> dict[type[Any], dict[str, Any]]:
+def _check_handlers(registry: Mapping[type[Any], object]) -> None:
+    """Raise ``TypeError`` for a handler without a callable ``serialise`` entry."""
+    for typ, handler in registry.items():
+        serialise = (
+            cast("dict[str, object]", handler).get("serialise")
+            if isinstance(handler, dict)
+            else None
+        )
+        if not callable(serialise):
+            raise TypeError(
+                f"adbc_param_serialisers: the handler for {typ.__qualname__} must be a dict "
+                f"with a callable 'serialise' entry, such as {{'serialise': str}}; "
+                f"got {handler!r}."
+            )
+
+
+def build_registry(user_serialisers: SerialiserRegistry | None) -> SerialiserRegistry:
     """
     Build serialiser registry by merging built-ins with user-provided serialisers.
 
@@ -126,9 +127,13 @@ def build_registry(
 
     Returns:
         Merged registry dict.
+
+    Raises:
+        TypeError: If a user handler has no callable ``serialise`` entry.
     """
     if user_serialisers is None:
         return dict(_BUILTIN_SERIALISERS)
+    _check_handlers(user_serialisers)
     if isinstance(user_serialisers, _NoDefaultSerialisers):
         return dict(user_serialisers)
     if not user_serialisers:
@@ -136,20 +141,39 @@ def build_registry(
     return {**_BUILTIN_SERIALISERS, **user_serialisers}
 
 
-def _serialise_value(v: Any, registry: dict[type[Any], dict[str, Any]]) -> Any:
+def _find_handler(v: Any, registry: SerialiserRegistry) -> SerialiserHandler | None:
+    """
+    Return the handler registered for the most specific type ``v`` is an instance of.
+
+    The value's own class and its bases are tried in MRO order, so a handler for a subclass
+    (``pandas.Timestamp``) wins over one for its base (``datetime``) whatever order they were
+    registered in. A type that is not a base class, such as an ABC with registered virtual
+    subclasses or a ``runtime_checkable`` Protocol, is matched with ``isinstance`` afterwards,
+    in registration order.
+    """
+    for cls in type(v).__mro__:
+        if cls in registry:
+            return registry[cls]
+    for registered, handler in registry.items():
+        if isinstance(v, registered):
+            return handler
+    return None
+
+
+def _serialise_value(v: Any, registry: SerialiserRegistry) -> Any:
     """Serialise a single parameter value to a JSON-safe form."""
     if v is None:
         return None
-    # JSON-native types pass through unchanged
-    if isinstance(v, bool):
-        return v  # bool before int — bool is a subclass of int
+    # JSON-native types pass through unchanged. A subclass of one (an IntEnum, numpy.float64)
+    # goes to its registered handler first, and passes through only when there is none.
+    if type(v) in (bool, int, float, str):
+        return v
+    handler = _find_handler(v, registry)
+    if handler is not None:
+        result: Any = handler["serialise"](v)
+        return result
     if isinstance(v, (int, float, str)):
         return v
-    # Check registry in insertion order
-    for typ, handler in registry.items():
-        if isinstance(v, typ):
-            result: Any = handler["serialise"](v)
-            return result
     raise TypeError(
         f"Cannot serialise parameter of type {type(v).__qualname__!r}.\n"
         f"Register a custom handler via the adbc_param_serialisers fixture:\n\n"
@@ -158,7 +182,6 @@ def _serialise_value(v: Any, registry: dict[type[Any], dict[str, Any]]) -> Any:
         f"        return {{\n"
         f"            {type(v).__qualname__}: {{\n"
         f"                'serialise': lambda v: ...,\n"
-        f"                'deserialise': lambda d: ...,\n"
         f"            }},\n"
         f"        }}"
     )
@@ -166,7 +189,7 @@ def _serialise_value(v: Any, registry: dict[type[Any], dict[str, Any]]) -> Any:
 
 def serialise_params(
     params: Any,
-    registry: dict[type[Any], dict[str, Any]],
+    registry: SerialiserRegistry,
 ) -> Any:
     """
     Serialise execute() parameters to a JSON-safe structure.
@@ -194,51 +217,21 @@ def serialise_params(
     return _serialise_value(params, registry)
 
 
-def _deserialise_value(v: Any, user_registry: dict[type[Any], dict[str, Any]]) -> Any:
-    """Deserialise a single JSON-decoded value, restoring type-tagged objects."""
-    if not isinstance(v, dict) or "__type__" not in v:
-        return v
-    type_tag: str = v["__type__"]
-    # Use built-in deserialisers (user override support deferred to v2)
-    if type_tag in _BUILTIN_TYPE_TAGS:
-        builtin_result: Any = _BUILTIN_TYPE_TAGS[type_tag](v)
-        return builtin_result
-    # Unknown type tag — return as-is (forward compatibility)
-    return v
-
-
-def deserialise_params(
-    raw: Any,
-    user_serialisers: dict[type[Any], dict[str, Any]] | None = None,
-) -> Any:
+def cassette_key(canonical_sql: str, params_raw: Any) -> tuple[str, str]:
     """
-    Deserialise parameters from JSON-decoded cassette data.
+    Return the key a cassette interaction is matched on.
 
-    Inverse of serialise_params(). Restores Python objects from type-tagged JSON.
+    Recording, replay and the cassette loader all key through this one function, and all
+    pass it the parameters in the form written to the ``.json`` file: serialised, then
+    scrubbed. So a scrubbed value is part of the key, and a query run again with the real
+    value replays the recording made with the scrubbed one.
 
     Args:
-        raw: JSON-decoded parameter data from cassette file.
-        user_serialisers: User registry for custom type deserialisation (reserved for v2).
+        canonical_sql: Normalised SQL from ``normalise_sql()``.
+        params_raw: Serialised and scrubbed parameters, as written to the cassette.
 
     Returns:
-        Original Python parameter values.
+        ``(canonical_sql, params_json)``, with dict keys sorted so the order params were
+        passed in does not matter.
     """
-    user_reg = user_serialisers or {}
-    if raw is None:
-        return None
-    if isinstance(raw, list):
-        return [_deserialise_value(v, user_reg) for v in raw]
-    if isinstance(raw, dict) and "__type__" not in raw:
-        return {k: _deserialise_value(v, user_reg) for k, v in raw.items()}
-    return _deserialise_value(raw, user_reg)
-
-
-def params_to_cache_key(params: Any, registry: dict[type[Any], dict[str, Any]]) -> str:
-    """
-    Serialise parameters to a stable JSON string for use as part of a cassette key.
-
-    Uses sort_keys=True for deterministic ordering of dict params.
-    Returns 'null' when params is None.
-    """
-    serialised = serialise_params(params, registry)
-    return json.dumps(serialised, sort_keys=True)
+    return (canonical_sql, json.dumps(params_raw, sort_keys=True))

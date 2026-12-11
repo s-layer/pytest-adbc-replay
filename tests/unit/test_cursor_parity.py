@@ -15,61 +15,25 @@ import pytest
 from adbc_driver_manager.dbapi import Cursor as RealCursor
 from adbc_driver_manager.dbapi import NotSupportedError, ProgrammingError
 
-from pytest_adbc_replay._cassette_io import (
-    interaction_file_paths,
-    write_arrow_table,
-    write_params_json,
-    write_sql_file,
-)
-from pytest_adbc_replay._connection import ReplayConnection
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
-from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_cursor, populate_cassette, replay_connection
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 
 # ---------------------------------------------------------------------------
-# Module-local cassette / cursor helpers (project convention: tests/unit/conftest.py
-# holds no shared fixtures, so each test module defines its own — see
-# test_cursor_fetch.py / test_cursor_dbapi.py). The top-level tests/conftest.py only
-# enables the pytester plugin.
-# ---------------------------------------------------------------------------
-
-
-def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
-    """Pre-populate a cassette directory with one interaction."""
-    cassette.mkdir(parents=True, exist_ok=True)
-    canonical = normalise_sql(sql)
-    sql_path, arrow_path, params_path = interaction_file_paths(cassette, 0)
-    write_sql_file(canonical, sql_path)
-    write_arrow_table(table, arrow_path)
-    write_params_json(None, params_path)
-
-
-def _replay_connection(tmp_path: Path) -> ReplayConnection:
-    """Build a replay-mode ReplayConnection (no real driver imported)."""
-    return ReplayConnection(
-        driver_module_name="adbc_driver_sqlite",
-        db_kwargs={},
-        mode="none",
-        cassette_path=tmp_path / "cass",
-    )
-
-
-# ---------------------------------------------------------------------------
-# Expected-surface map (D-01 loud-on-drift mechanism).
+# Expected-surface map: fails loudly when the real cursor's surface drifts.
 #
 # Every public member of the real adbc_driver_manager.dbapi.Cursor maps to its
-# replay-mode category. This map is the single source of truth that the DOC-01
-# table (docs/src/reference/cursor-surface.md) mirrors — keep both in sync; if
+# replay-mode category. This map is the single source of truth that the table in
+# docs/src/reference/cursor-surface.md mirrors — keep both in sync; if
 # you change one, change the other. Categories:
 #   implemented   — faithful replay-mode behavior
 #   derived       — derived from the cassette (e.g. schema from the recorded table)
 #   no-op         — silently does nothing in replay (delegates only in record mode)
 #   not-supported — raises NotSupportedError in replay
-#   lenient       — works but deviates from real ADBC (re-consumable results, Dimension 2)
+#   lenient       — works but deviates from real ADBC (re-consumable results)
 # ---------------------------------------------------------------------------
 
 EXPECTED_SURFACE: dict[str, str] = {
@@ -186,7 +150,7 @@ class TestSurfaceParity:
 
     def test_every_member_resolves_on_replay_cursor(self, tmp_path: Path) -> None:
         """Fast guard: every expected member resolves on ReplayCursor (no AttributeError)."""
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         for name in EXPECTED_SURFACE:
             assert hasattr(type(cursor), name), f"{name} is missing from ReplayCursor"
 
@@ -200,7 +164,7 @@ class TestSurfaceParity:
         checks read access, so this asserts write semantics for read/write
         properties explicitly.
         """
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         cursor.arraysize = 100
         assert cursor.arraysize == 100
         # And the new value is honored by fetchmany() default-size logic.
@@ -213,10 +177,10 @@ class TestSurfaceParity:
         for name in sorted(EXPECTED_SURFACE):
             # Use a connection-owned, executed cursor so `connection` is non-None
             # and result-consuming members have a loaded _pending table.
-            conn = _replay_connection(tmp_path / name)
+            conn = replay_connection(tmp_path / name)
             cursor = conn.cursor()
             cassette = tmp_path / name / "cass"
-            _populate_cassette(cassette, "SELECT 1", table)
+            populate_cassette(cassette, [("SELECT 1", table)])
             cursor.execute("SELECT 1")
 
             if name in _METHOD_ARGS:

@@ -8,7 +8,7 @@ All configuration surfaces for the plugin.
 |---|---|---|---|
 | `--adbc-record` | CLI flag | `none` | Record mode for this run. Overrides `adbc_record_mode`. Choices: `none`, `once`, `new_episodes`, `all`. |
 | `adbc_cassette_dir` | ini key (str) | `tests/cassettes` | Directory where cassette subdirectories are stored. Relative to the pytest rootdir. |
-| `adbc_record_mode` | ini key (str) | `none` | Default record mode. Overridden by `--adbc-record` for a single run. |
+| `adbc_record_mode` | ini key (str) | `none` | Default record mode, one of `none`, `once`, `new_episodes`, `all`; any other value stops the run with a usage error. Overridden by `--adbc-record` for a single run. |
 | `adbc_dialect` | ini key (linelist) | `[]` | SQL dialect for normalisation passed to sqlglot. Bare value = global fallback. Per-driver form: `driver_name: dialect`. Empty = auto-detect. |
 | `adbc_auto_patch` | ini key (linelist) | `[]` | List of ADBC driver module names whose `connect()` function is intercepted automatically. Only active for tests with `@pytest.mark.adbc_cassette`. |
 | `adbc_scrub_keys` | ini key (linelist) | `[]` | Parameter key names to redact from `.json` cassette files. Global form: space-separated keys. Per-driver form: `driver_name: key1 key2`. |

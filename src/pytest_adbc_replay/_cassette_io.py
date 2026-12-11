@@ -29,7 +29,7 @@ def interaction_file_paths(
     """
     Return (sql_path, arrow_path, params_path) for interaction at given index.
 
-    File naming (CASS-02):
+    File naming:
         {index:03d}_query.sql    — canonical SQL (pretty-printed, UTF-8 text)
         {index:03d}_result.arrow — Arrow IPC file (schema + tabular data)
         {index:03d}_params.json  — JSON-serialised parameters (null when absent)
@@ -184,19 +184,14 @@ def load_all_interactions(
     if not cassette_path.exists():
         return []
 
+    # Sort on the numeric index: names are padded to three digits only, so from 1000 on
+    # name order is not index order ("1000_" sorts before "101_").
+    indices = sorted(int(path.name.split("_", 1)[0]) for path in cassette_path.glob("*_query.sql"))
     interactions: list[tuple[str, pa.Table, Any]] = []
-    # Scan for SQL files in sorted order (000_, 001_, ...)
-    sql_files = sorted(cassette_path.glob("*_query.sql"))
-
-    for sql_path in sql_files:
-        prefix = sql_path.name.split("_")[0]  # "000", "001", etc.
-        arrow_path = cassette_path / f"{prefix}_result.arrow"
-        params_path = cassette_path / f"{prefix}_params.json"
-
+    for index in indices:
+        sql_path, arrow_path, params_path = interaction_file_paths(cassette_path, index)
         canonical_sql = read_sql_file(sql_path)
         table = read_arrow_table(arrow_path)
         params_raw = read_params_json(params_path) if params_path.exists() else None
-
         interactions.append((canonical_sql, table, params_raw))
-
     return interactions

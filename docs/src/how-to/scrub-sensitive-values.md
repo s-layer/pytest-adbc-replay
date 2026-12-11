@@ -75,6 +75,25 @@ Config-based scrubbing (`adbc_scrub_keys`) always runs first. The fixture callab
 the already-config-scrubbed params. Use config for simple key redaction and the fixture for
 everything else.
 
+### How scrubbed params are matched on replay
+
+A query is matched on its SQL and its params as written to the `.json` file, so the scrubbed value
+is part of the match. On replay, the plugin scrubs the params of each `execute()` the same way
+before it looks for a recording. A query you run with the real password matches the recording
+that stored `REDACTED`.
+
+With `adbc_auto_patch`, a patched `connect()` only picks up your `adbc_scrubber` (and your
+`adbc_param_serialisers`) once some test in the run has requested the `adbc_replay` fixture.
+Until then it records and replays without them, so a secret can reach the cassette, and a test
+run on its own (`pytest -k ...`) can miss a recording that stored `REDACTED`. Request the fixture
+for every cassette test, for example with `usefixtures = adbc_replay` in your pytest ini settings,
+or `pytestmark = pytest.mark.usefixtures("adbc_replay")` at the top of each test module.
+
+So keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
+changes between the recording run and the replay run, makes replay miss. Two queries whose params
+differ only in a scrubbed value share one match key, and replay returns their results in the order
+they were recorded.
+
 ## Scrub values in query results
 
 `adbc_scrub_keys` and `adbc_scrubber` only see params, the values passed to `execute()`. To redact

@@ -18,11 +18,6 @@ class TestNodeIdToCassettePath:
         result = node_id_to_cassette_path("tests/test_basic.py::test_something", _BASE)
         assert result == _BASE / "test_basic" / "test_something"
 
-    def test_strips_tests_prefix(self) -> None:
-        """tests/ prefix is removed so cassette paths don't double-nest."""
-        result = node_id_to_cassette_path("tests/test_basic.py::test_fn", _BASE)
-        assert "tests" not in str(result.relative_to(_BASE))
-
     def test_nested_module(self) -> None:
         """Subdirectory module preserves directory structure."""
         result = node_id_to_cassette_path("tests/foo/test_bar.py::test_fn", _BASE)
@@ -47,20 +42,13 @@ class TestNodeIdToCassettePath:
     def test_preserves_original_casing(self) -> None:
         """Casing is NOT lowercased -- TestClass stays TestClass."""
         result = node_id_to_cassette_path("tests/test_file.py::MyTestClass::my_Test_Method", _BASE)
-        assert "MyTestClass" in str(result)
-        assert "my_Test_Method" in str(result)
-
-    def test_strips_py_extension(self) -> None:
-        """Module .py extension is stripped from cassette path."""
-        result = node_id_to_cassette_path("tests/test_basic.py::test_fn", _BASE)
-        for part in result.parts:
-            assert not part.endswith(".py"), f"Part {part!r} still has .py extension"
+        assert result == _BASE / "test_file" / "MyTestClass" / "my_Test_Method"
 
     def test_custom_cassette_dir(self) -> None:
         """cassette_dir parameter is respected."""
         custom = Path("custom/cassettes")
         result = node_id_to_cassette_path("tests/test_basic.py::test_fn", custom)
-        assert result.is_relative_to(custom)
+        assert result == custom / "test_basic" / "test_fn"
 
     def test_no_tests_prefix(self) -> None:
         """Node IDs without tests/ prefix work without stripping."""
@@ -68,56 +56,41 @@ class TestNodeIdToCassettePath:
         assert result == _BASE / "test_basic" / "test_fn"
 
 
+def _resolved_path(nodeid: str, driver: str | None = None, segments: tuple[str, ...] = ()) -> Path:
+    """The cassette path ReplaySession resolves for a test without a marker."""
+    session = ReplaySession(mode="none", cassette_dir=_BASE)
+    path, _ = session._resolve(
+        driver or "adbc_driver_unused",
+        nodeid,
+        None,
+        diff_segments=segments,
+        per_driver=driver is not None,
+    )
+    return path
+
+
 class TestDriverModuleNameSubdir:
-    """Tests for per-driver cassette subdirectory support (Phase 8)."""
+    """Per-driver cassette subdirectories, as auto-patch and adbc_connect use."""
 
     def test_driver_subdir_appended(self) -> None:
-        """driver_module_name is appended as the final path component."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_snowflake",
-        )
+        """The driver module name is the final path component."""
+        result = _resolved_path("tests/test_foo.py::test_bar", "adbc_driver_snowflake")
         assert result == _BASE / "test_foo" / "test_bar" / "adbc_driver_snowflake"
 
-    def test_driver_subdir_none_unchanged(self) -> None:
-        """When driver_module_name is None, result is unchanged from existing behaviour."""
-        result_with_none = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name=None,
-        )
-        result_default = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-        )
-        assert result_with_none == result_default == _BASE / "test_foo" / "test_bar"
-
-    def test_driver_full_name_preserved(self) -> None:
-        """Full module name used verbatim — not shortened or slugified."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_snowflake",
-        )
-        # Final segment must be the full module name, not shortened
-        assert result.name == "adbc_driver_snowflake"
+    def test_no_driver_subdir_is_the_node_id_path(self) -> None:
+        """Without the per-driver layout the path is the node ID path alone, as for wrap()."""
+        result = _resolved_path("tests/test_foo.py::test_bar")
+        assert result == node_id_to_cassette_path("tests/test_foo.py::test_bar", _BASE)
 
     def test_driver_subdir_with_dotted_module_name(self) -> None:
-        """Driver module names with dots (e.g. adbc_driver_sqlite.dbapi) are preserved verbatim."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_sqlite.dbapi",
-        )
+        """Driver module names with dots (e.g. adbc_driver_sqlite.dbapi) are kept verbatim."""
+        result = _resolved_path("tests/test_foo.py::test_bar", "adbc_driver_sqlite.dbapi")
         assert result == _BASE / "test_foo" / "test_bar" / "adbc_driver_sqlite.dbapi"
 
     def test_driver_subdir_with_nested_node_id(self) -> None:
         """Per-driver subdir appended after full node path including class name."""
-        result = node_id_to_cassette_path(
-            "tests/foo/test_bar.py::TestClass::test_method",
-            _BASE,
-            driver_module_name="adbc_driver_duckdb",
+        result = _resolved_path(
+            "tests/foo/test_bar.py::TestClass::test_method", "adbc_driver_duckdb"
         )
         assert result == (
             _BASE / "foo" / "test_bar" / "TestClass" / "test_method" / "adbc_driver_duckdb"
@@ -125,68 +98,27 @@ class TestDriverModuleNameSubdir:
 
 
 class TestDifferentiatorSegments:
-    """Tests for cassette_differentiator_keys path segments (Phase 1, Plan 01)."""
-
-    def test_no_differentiator_segments_same_as_before(self) -> None:
-        """Without differentiator_segments, result is unchanged from existing behaviour."""
-        result_default = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-        )
-        result_none = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-            differentiator_segments=None,
-        )
-        assert result_default == result_none
-        assert result_default == _BASE / "test_foo" / "test_bar" / "adbc_driver_manager.dbapi"
-
-    def test_empty_differentiator_segments_same_as_without(self) -> None:
-        """Empty differentiator_segments tuple behaves identically to omitting it."""
-        result_empty = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-            differentiator_segments=(),
-        )
-        result_default = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-        )
-        assert result_empty == result_default
+    """Path segments from cassette_differentiator_keys."""
 
     def test_single_differentiator_segment_appended(self) -> None:
-        """differentiator_segments=("mysql",) appends 'mysql' after driver_module_name."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-            differentiator_segments=("mysql",),
+        """("mysql",) appends 'mysql' after the driver module name."""
+        result = _resolved_path(
+            "tests/test_foo.py::test_bar", "adbc_driver_manager.dbapi", ("mysql",)
         )
         assert result == (_BASE / "test_foo" / "test_bar" / "adbc_driver_manager.dbapi" / "mysql")
 
     def test_multiple_differentiator_segments_appended(self) -> None:
-        """differentiator_segments=("mysql", "v2") appends both segments in order."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            driver_module_name="adbc_driver_manager.dbapi",
-            differentiator_segments=("mysql", "v2"),
+        """("mysql", "v2") appends both segments in order."""
+        result = _resolved_path(
+            "tests/test_foo.py::test_bar", "adbc_driver_manager.dbapi", ("mysql", "v2")
         )
         assert result == (
             _BASE / "test_foo" / "test_bar" / "adbc_driver_manager.dbapi" / "mysql" / "v2"
         )
 
-    def test_differentiator_segments_without_driver_module_name(self) -> None:
-        """differentiator_segments appended even when no driver_module_name provided."""
-        result = node_id_to_cassette_path(
-            "tests/test_foo.py::test_bar",
-            _BASE,
-            differentiator_segments=("mysql",),
-        )
+    def test_differentiator_segments_without_driver_subdir(self) -> None:
+        """Segments are appended even without the per-driver layout, as for wrap()."""
+        result = _resolved_path("tests/test_foo.py::test_bar", segments=("mysql",))
         assert result == _BASE / "test_foo" / "test_bar" / "mysql"
 
 
@@ -238,12 +170,6 @@ class TestDifferentiatorSegmentSanitization:
             {"driver": "lib.driver.v2.so"}, ("driver",)
         )
         assert result == ("lib.driver.v2",)
-
-    def test_plain_value_without_path_or_extension_unchanged(self) -> None:
-        """Plain value without path separators or extension is unchanged."""
-        session = self._make_session()
-        result = session._extract_differentiator_segments({"driver": "databricks"}, ("driver",))
-        assert result == ("databricks",)
 
     def test_none_db_kwargs_returns_empty(self) -> None:
         """None db_kwargs returns empty tuple."""

@@ -7,36 +7,47 @@ import functools
 import importlib
 import inspect
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pytest_adbc_replay._session import ReplaySession
+from pytest_adbc_replay._cassette_config import RECORD_MODES, check_record_mode
+from pytest_adbc_replay._session import _DEFAULT_CASSETTE_DIR, ReplaySession
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-_RECORD_MODES = ("none", "once", "new_episodes", "all")
+    from pytest_adbc_replay._params import SerialiserRegistry
+    from pytest_adbc_replay._types import Scrubber
+
 
 # --- Auto-patch state -----------------------------------------------------------
-# Use a mutable container to hold state that changes after module load,
-# avoiding basedpyright's reportConstantRedefinition on uppercase module globals.
 
-_auto_patch_state: dict[str, Any] = {
-    # Currently-running test item; set in pytest_runtest_setup, cleared in teardown.
-    "current_item": None,
-    # Session-level ReplaySession instance, set by adbc_replay fixture.
-    "session_state": None,
-}
+
+@dataclass
+class _AutoPatchState:
+    """
+    State the patched ``connect()`` reads, set by hooks and fixtures.
+
+    Attributes:
+        current_item: The running test; set in pytest_runtest_setup, cleared in teardown.
+        session: The ReplaySession patched connections are made from. Built from config
+            at session start, then replaced by the adbc_replay fixture's session, which
+            also carries the serialisers and scrubber.
+    """
+
+    current_item: pytest.Item | None = None
+    session: ReplaySession | None = None
+
+
+_auto_patch_state = _AutoPatchState()
 
 _ITEM_LOCK = threading.Lock()
 
 # Open connections per test item (keyed by id(item)) for auto-close in teardown.
 _OPEN_CONNECTIONS: dict[int, list[Any]] = {}
-
-# Original connect() functions before monkeypatching, keyed by driver module name.
-_ORIGINAL_CONNECTS: dict[str, Any] = {}
 
 
 # --- Registration ---------------------------------------------------------------
@@ -49,7 +60,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--adbc-record",
         action="store",
         default=None,
-        choices=list(_RECORD_MODES),
+        choices=list(RECORD_MODES),
         help=(
             "ADBC cassette record mode. "
             "none (default): replay only, fail on miss. "
@@ -62,7 +73,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "adbc_cassette_dir",
         help="Directory for ADBC cassette files (default: tests/cassettes).",
         type="string",
-        default="tests/cassettes",
+        default=str(_DEFAULT_CASSETTE_DIR),
     )
     parser.addini(
         "adbc_record_mode",
@@ -129,7 +140,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Register adbc_cassette marker to suppress PytestUnknownMarkWarning."""
+    """Check the record mode and register the adbc_cassette marker."""
+    _record_mode(config)
     config.addinivalue_line(
         "markers",
         (
@@ -231,14 +243,42 @@ def _parse_differentiator_keys(lines: list[str]) -> tuple[str, ...]:
     return tuple(keys)
 
 
-def _build_session_from_config(config: pytest.Config) -> ReplaySession:
-    """Build a ReplaySession from pytest config. Used by auto-patch initialization."""
-    cli_mode = cast("str | None", config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
+def _record_mode(config: pytest.Config) -> str:
+    """
+    Return the record mode: ``--adbc-record`` if given, else the ``adbc_record_mode`` ini key.
 
-    raw_cassette_dir: str = cast("str", config.getini("adbc_cassette_dir")) or "tests/cassettes"
-    cassette_dir = Path(raw_cassette_dir)
+    Raises:
+        pytest.UsageError: If the ini key names no record mode. (argparse already checks
+            the CLI flag.) An unknown mode would match no branch of ``execute()`` and
+            silently return empty results.
+    """
+    cli_mode = cast("str | None", config.getoption("--adbc-record"))
+    if cli_mode is not None:
+        return cli_mode
+    ini_mode = cast("str", config.getini("adbc_record_mode")).strip() or "none"
+    try:
+        check_record_mode(ini_mode)
+    except ValueError as exc:
+        raise pytest.UsageError(f"adbc_record_mode = {exc}") from exc
+    return ini_mode
+
+
+def _build_session_from_config(
+    config: pytest.Config,
+    *,
+    param_serialisers: SerialiserRegistry | None = None,
+    scrubber: Scrubber | None = None,
+) -> ReplaySession:
+    """
+    Build a ReplaySession from the CLI option and ini keys.
+
+    Args:
+        config: The pytest config to read.
+        param_serialisers: From the adbc_param_serialisers fixture, when there is one.
+        scrubber: From the adbc_scrubber fixture, when there is one.
+    """
+    mode = _record_mode(config)
+    cassette_dir = Path(cast("str", config.getini("adbc_cassette_dir")) or _DEFAULT_CASSETTE_DIR)
 
     raw_dialect_lines: list[str] = cast("list[str]", config.getini("adbc_dialect")) or []
     dialect_global, dialect_per_driver = _parse_dialect(raw_dialect_lines)
@@ -257,8 +297,8 @@ def _build_session_from_config(config: pytest.Config) -> ReplaySession:
     return ReplaySession(
         mode=mode,
         cassette_dir=cassette_dir,
-        param_serialisers=None,
-        scrubber=None,
+        param_serialisers=param_serialisers,
+        scrubber=scrubber,
         dialect_global=dialect_global,
         dialect_per_driver=dialect_per_driver,
         scrub_keys_global=global_keys,
@@ -279,7 +319,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # Initialize the session state eagerly from config so it's available before
     # the adbc_replay fixture is first requested. The adbc_replay fixture will
     # overwrite this with an instance that includes param_serialisers/scrubber.
-    _auto_patch_state["session_state"] = _build_session_from_config(session.config)
+    patch_session = _build_session_from_config(session.config)
+    _auto_patch_state.session = patch_session
 
     for driver_name in driver_names:
         try:
@@ -289,7 +330,6 @@ def pytest_sessionstart(session: pytest.Session) -> None:
             continue
 
         original_connect = driver_mod.connect
-        _ORIGINAL_CONNECTS[driver_name] = original_connect
 
         def _make_patched(dn: str, orig: Any) -> Any:
             # Preserve the real connect()'s signature via __wrapped__ so callers
@@ -302,7 +342,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
             @functools.wraps(orig)
             def _patched_connect(*args: Any, **kwargs: Any) -> Any:
                 with _ITEM_LOCK:
-                    item = _auto_patch_state["current_item"]
+                    item = _auto_patch_state.current_item
 
                 if item is None:
                     # Called outside a test — pass through to real driver
@@ -313,8 +353,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
                     # No cassette marker — pass through to real driver
                     return orig(*args, **kwargs)
 
-                # Retrieve the session-scoped ReplaySession (always set above)
-                session_obj: ReplaySession = _auto_patch_state["session_state"]
+                session_obj = _auto_patch_state.session or patch_session
 
                 # Recover parameter names for any positionally-passed arguments
                 # (e.g. connect("mysql", ...)) so cassette differentiator keys that
@@ -354,7 +393,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Track the currently-running test item for monkeypatched connect() resolution."""
     with _ITEM_LOCK:
-        _auto_patch_state["current_item"] = item
+        _auto_patch_state.current_item = item
 
 
 # trylast: run after _pytest.runner's teardown, which runs fixture finalizers, so a
@@ -363,12 +402,12 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:  # noqa: ARG001
     """Clear current item and close all connections opened during this test."""
     with _ITEM_LOCK:
-        _auto_patch_state["current_item"] = None
+        _auto_patch_state.current_item = None
     connections = _OPEN_CONNECTIONS.pop(id(item), [])
     for conn in connections:
         with contextlib.suppress(Exception):
             conn.close()
-    session_obj: ReplaySession | None = _auto_patch_state["session_state"]
+    session_obj = _auto_patch_state.session
     if session_obj is not None:
         session_obj.release_test(item.nodeid)
 
@@ -377,15 +416,12 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
 
 
 def pytest_report_header(config: pytest.Config) -> str:
-    """Display active record mode in the pytest session header (DX-01)."""
-    cli_mode = cast("str | None", config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
-    return f"adbc-replay: record mode = {mode}"
+    """Display active record mode in the pytest session header."""
+    return f"adbc-replay: record mode = {_record_mode(config)}"
 
 
 @pytest.fixture(scope="session")
-def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
+def adbc_param_serialisers() -> SerialiserRegistry | None:
     """
     Session-scoped fixture providing custom parameter serialisers for ADBC replay.
 
@@ -393,22 +429,22 @@ def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
     for non-JSON-native parameter types (e.g. numpy arrays, custom date wrappers).
 
     Returns:
-        A dict mapping Python types to serialiser dicts, or None to use defaults.
-        Each serialiser dict must have "serialise" and "type_tag" keys, and
-        optionally a "deserialise" key.
+        A dict mapping Python types to ``SerialiserHandler`` dicts, or None to use the
+        built-ins. Each handler needs a ``"serialise"`` callable that turns a value
+        into something JSON can store. A value matches the handler of its most
+        specific registered type.
 
     Example::
 
         import pytest
         import numpy as np
-        from pytest_adbc_replay import NO_DEFAULT_SERIALISERS
+        from pytest_adbc_replay import SerialiserHandler
 
         @pytest.fixture(scope="session")
-        def adbc_param_serialisers():
+        def adbc_param_serialisers() -> dict[type, SerialiserHandler]:
             return {
                 np.int64: {
-                    "type_tag": "numpy.int64",
-                    "serialise": lambda v: {"value": int(v)},
+                    "serialise": lambda v: {"__type__": "numpy.int64", "value": int(v)},
                 },
             }
     """
@@ -416,7 +452,7 @@ def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
 
 
 @pytest.fixture(scope="session")
-def adbc_scrubber() -> object:
+def adbc_scrubber() -> Scrubber | None:
     """
     Session-scoped fixture providing a scrubbing callback for recorded data.
 
@@ -451,8 +487,8 @@ def adbc_scrubber() -> object:
 @pytest.fixture(scope="session")
 def adbc_replay(
     request: pytest.FixtureRequest,
-    adbc_param_serialisers: dict[Any, dict[str, Any]] | None,
-    adbc_scrubber: object,
+    adbc_param_serialisers: SerialiserRegistry | None,
+    adbc_scrubber: Scrubber | None,
 ) -> ReplaySession:
     """
     Session-scoped fixture providing ADBC record/replay state.
@@ -471,47 +507,19 @@ def adbc_replay(
                 request=request,
             )
     """
-    cli_mode = cast("str | None", request.config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", request.config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
-
-    raw_cassette_dir: str = (
-        cast("str", request.config.getini("adbc_cassette_dir")) or "tests/cassettes"
+    # A fixture override can return anything; a non-callable one would otherwise be
+    # skipped and let the values it was meant to hide into committed cassettes.
+    if adbc_scrubber is not None and not callable(adbc_scrubber):
+        raise TypeError(
+            "adbc_scrubber must return a callable or None, "
+            f"got {type(adbc_scrubber).__name__}: {adbc_scrubber!r}"
+        )
+    session = _build_session_from_config(
+        request.config, param_serialisers=adbc_param_serialisers, scrubber=adbc_scrubber
     )
-    cassette_dir = Path(raw_cassette_dir)
-
-    raw_dialect_lines: list[str] = cast("list[str]", request.config.getini("adbc_dialect")) or []
-    dialect_global, dialect_per_driver = _parse_dialect(raw_dialect_lines)
-
-    raw_scrub_keys: list[str] = cast("list[str]", request.config.getini("adbc_scrub_keys")) or []
-    global_keys, per_driver_keys = _parse_scrub_keys(raw_scrub_keys)
-
-    raw_result_keys: list[str] = (
-        cast("list[str]", request.config.getini("adbc_scrub_result_keys")) or []
-    )
-    global_result_keys, per_driver_result_keys = _parse_scrub_keys(raw_result_keys)
-
-    raw_diff_keys: list[str] = (
-        cast("list[str]", request.config.getini("adbc_cassette_differentiator_keys")) or []
-    )
-    differentiator_keys = _parse_differentiator_keys(raw_diff_keys)
-
-    session = ReplaySession(
-        mode=mode,
-        cassette_dir=cassette_dir,
-        param_serialisers=adbc_param_serialisers,
-        scrubber=adbc_scrubber,
-        dialect_global=dialect_global,
-        dialect_per_driver=dialect_per_driver,
-        scrub_keys_global=global_keys,
-        scrub_keys_per_driver=per_driver_keys,
-        scrub_result_keys_global=global_result_keys,
-        scrub_result_keys_per_driver=per_driver_result_keys,
-        differentiator_keys_default=differentiator_keys,
-    )
-    # Overwrite the eagerly-initialized session_state (set in pytest_sessionstart)
-    # with this fully-configured instance that includes param_serialisers and scrubber.
-    _auto_patch_state["session_state"] = session
+    # Replace the session built at session start: this one also has the serialisers
+    # and scrubber, which patched connect() calls must use too.
+    _auto_patch_state.session = session
     return session
 
 

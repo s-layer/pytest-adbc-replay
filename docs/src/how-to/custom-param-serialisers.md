@@ -13,10 +13,14 @@ import pytest
 
 @pytest.fixture(scope="session")
 def adbc_param_serialisers():
-    return {np.ndarray: lambda arr: arr.tolist()}
+    return {np.ndarray: {"serialise": lambda arr: arr.tolist()}}
 ```
 
-The fixture returns a `dict` mapping `type` to a callable. The callable receives the value and must return something JSON-serialisable.
+The fixture returns a `dict` mapping each `type` to a handler: a dict whose `"serialise"` entry is a callable. The callable receives the value and must return something JSON-serialisable. `SerialiserHandler`, importable from `pytest_adbc_replay`, is the type of a handler if you want to annotate the fixture.
+
+A value uses the handler of its most specific registered type, so a handler for a subclass such as `pandas.Timestamp` wins over the built-in one for `datetime`.
+
+What `serialise` returns is written to the `.json` file and is part of the key a query is matched on. Make it return the same output for the same value on every run, or replay will miss. A handler without a callable `"serialise"` entry raises `TypeError` when the test opens a cursor.
 
 ## Multiple types
 
@@ -29,8 +33,8 @@ import pytest
 @pytest.fixture(scope="session")
 def adbc_param_serialisers():
     return {
-        decimal.Decimal: str,
-        datetime.date: lambda d: d.isoformat(),
+        decimal.Decimal: {"serialise": str},
+        datetime.date: {"serialise": lambda d: d.isoformat()},
     }
 ```
 
@@ -67,7 +71,6 @@ def adbc_param_serialisers():
     return NO_DEFAULT_SERIALISERS | {
         decimal.Decimal: {
             "serialise": lambda v: {"__type__": "Decimal", "value": str(v)},
-            "deserialise": lambda d: decimal.Decimal(d["value"]),
         },
     }
 ```

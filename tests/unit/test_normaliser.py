@@ -12,9 +12,7 @@ class TestNormOneCasingAndWhitespace:
         """'select * from foo' normalises to uppercase keywords."""
         from pytest_adbc_replay._normaliser import normalise_sql
 
-        result = normalise_sql("select * from foo")
-        assert "SELECT" in result
-        assert "FROM" in result
+        assert normalise_sql("select * from foo") == "SELECT\n  *\nFROM foo"
 
     def test_uppercase_keywords_stable(self) -> None:
         """'SELECT * FROM foo' normalises to same form as lowercase."""
@@ -125,30 +123,29 @@ class TestNormTwoFallback:
 class TestNormThreeDialect:
     """NORM-03: Dialect configurable; normalise_sql() accepts dialect parameter."""
 
-    def test_dialect_none_works(self) -> None:
-        """dialect=None (auto-detect) produces a result."""
+    def test_dialect_none_normalises(self) -> None:
+        """dialect=None (auto-detect) gives the canonical form."""
         from pytest_adbc_replay._normaliser import normalise_sql
 
-        result = normalise_sql("SELECT id FROM users", dialect=None)
-        assert isinstance(result, str)
-        assert "SELECT" in result or "select" in result
+        assert normalise_sql("SELECT id FROM users", dialect=None) == "SELECT\n  id\nFROM users"
 
-    def test_dialect_snowflake_works(self) -> None:
-        """dialect='snowflake' produces a result without error."""
+    def test_dialect_snowflake_normalises(self) -> None:
+        """dialect='snowflake' gives the same form for portable SQL."""
         from pytest_adbc_replay._normaliser import normalise_sql
 
         result = normalise_sql("SELECT id FROM users", dialect="snowflake")
-        assert isinstance(result, str)
+        assert result == "SELECT\n  id\nFROM users"
 
     def test_dialect_affects_normalisation(self) -> None:
-        """Different dialects may produce different canonical forms."""
+        """A dialect-specific function is parsed by that dialect's rules."""
         from pytest_adbc_replay._normaliser import normalise_sql
 
-        # Just verify both work without error — dialect semantics are sqlglot's domain
-        n1 = normalise_sql("SELECT CURRENT_TIMESTAMP", dialect=None)
-        n2 = normalise_sql("SELECT CURRENT_TIMESTAMP", dialect="snowflake")
-        assert isinstance(n1, str)
-        assert isinstance(n2, str)
+        sql = "SELECT IFF(a, 1, 2) FROM t"
+        assert normalise_sql(sql, dialect=None) == "SELECT\n  IFF(a, 1, 2)\nFROM t"
+        assert (
+            normalise_sql(sql, dialect="snowflake")
+            == "SELECT\n  CASE WHEN a THEN 1 ELSE 2 END\nFROM t"
+        )
 
     def test_dialect_none_and_no_arg_equivalent(self) -> None:
         """normalise_sql(sql) == normalise_sql(sql, dialect=None)."""
@@ -166,8 +163,7 @@ class TestNormFourPlaceholders:
         from pytest_adbc_replay._normaliser import normalise_sql
 
         result = normalise_sql("SELECT * FROM t WHERE id = ?")
-        # The placeholder must still be present after normalisation
-        assert "?" in result
+        assert result == "SELECT\n  *\nFROM t\nWHERE\n  id = ?"
 
     def test_normalisation_stable_with_placeholders(self) -> None:
         """Same SQL with placeholder normalises to same string twice."""
@@ -181,8 +177,7 @@ class TestNormFourPlaceholders:
         from pytest_adbc_replay._normaliser import normalise_sql
 
         result = normalise_sql("SELECT * FROM t WHERE id = :id")
-        # Named placeholder should survive
-        assert ":id" in result or "id" in result
+        assert result == "SELECT\n  *\nFROM t\nWHERE\n  id = :id"
 
 
 class TestNormFiveLossless:

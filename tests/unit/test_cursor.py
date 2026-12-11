@@ -8,26 +8,9 @@ import pyarrow as pa
 import pytest
 from adbc_driver_manager.dbapi import ProgrammingError
 
-from pytest_adbc_replay._cassette_io import (
-    interaction_file_paths,
-    write_arrow_table,
-    write_params_json,
-    write_sql_file,
-)
-from pytest_adbc_replay._connection import ReplayConnection
 from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
-from pytest_adbc_replay._normaliser import normalise_sql
-
-
-def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
-    """Pre-populate a cassette directory with one interaction."""
-    cassette.mkdir(parents=True, exist_ok=True)
-    canonical = normalise_sql(sql)
-    sql_path, arrow_path, params_path = interaction_file_paths(cassette, 0)
-    write_sql_file(canonical, sql_path)
-    write_arrow_table(table, arrow_path)
-    write_params_json(None, params_path)
+from tests.unit.helpers import make_connection, make_cursor, populate_cassette
 
 
 class TestReplayCursorProtocol:
@@ -37,59 +20,42 @@ class TestReplayCursorProtocol:
         """Create a cursor with a pre-populated cassette for testing protocol methods."""
         cassette = tmp_path / "test"
         table = pa.table({"id": [1], "name": ["test"]})
-        _populate_cassette(cassette, "SELECT 1", table)
-        return ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        populate_cassette(cassette, [("SELECT 1", table)])
+        return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
-    def test_execute_does_not_raise(self, tmp_path: Path) -> None:
-        """execute() in replay mode does not raise AttributeError."""
-        cursor = self._make_cursor(tmp_path)
-        cursor.execute("SELECT 1")  # must not raise
-
-    def test_fetch_arrow_table_returns_table(self, tmp_path: Path) -> None:
-        """fetch_arrow_table() returns a pyarrow.Table."""
+    def test_fetch_arrow_table_returns_the_recorded_table(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        result = cursor.fetch_arrow_table()
-        assert isinstance(result, pa.Table)
+        assert cursor.fetch_arrow_table() == pa.table({"id": [1], "name": ["test"]})
 
-    def test_fetchall_returns_list(self, tmp_path: Path) -> None:
-        """fetchall() returns a list (of tuples)."""
+    def test_fetchall_returns_the_rows(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        result = cursor.fetchall()
-        assert isinstance(result, list)
+        assert cursor.fetchall() == [(1, "test")]
 
-    def test_fetchone_returns_tuple_or_none(self, tmp_path: Path) -> None:
-        """fetchone() returns a tuple or None."""
+    def test_fetchone_returns_the_row_then_none(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        result = cursor.fetchone()
-        assert result is None or isinstance(result, tuple)
+        assert cursor.fetchone() == (1, "test")
+        assert cursor.fetchone() is None
 
-    def test_fetchmany_returns_list(self, tmp_path: Path) -> None:
-        """fetchmany() returns a list (of tuples)."""
+    def test_fetchmany_returns_up_to_size_rows(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        result = cursor.fetchmany(5)
-        assert isinstance(result, list)
+        assert cursor.fetchmany(5) == [(1, "test")]
 
-    def test_description_property_exists(self, tmp_path: Path) -> None:
-        """Description property is accessible without AttributeError."""
+    def test_description_names_the_columns(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        _ = cursor.description  # must not raise AttributeError
+        assert cursor.description == [
+            ("id", None, None, None, None, None, None),
+            ("name", None, None, None, None, None, None),
+        ]
 
-    def test_rowcount_property_is_int(self, tmp_path: Path) -> None:
-        """Rowcount property returns an int."""
+    def test_rowcount_is_the_number_of_rows(self, tmp_path: Path) -> None:
         cursor = self._make_cursor(tmp_path)
         cursor.execute("SELECT 1")
-        assert isinstance(cursor.rowcount, int)
-
-    def test_close_does_not_raise(self, tmp_path: Path) -> None:
-        """close() does not raise."""
-        cursor = self._make_cursor(tmp_path)
-        cursor.execute("SELECT 1")
-        cursor.close()  # must not raise
+        assert cursor.rowcount == 1
 
     def test_fetch_after_close_raises_programming_error(self, tmp_path: Path) -> None:
         """A fetch after close() raises ProgrammingError (close() resets exec state)."""
@@ -111,39 +77,15 @@ class TestReplayCursorProtocol:
         with pytest.raises(ProgrammingError):
             cursor.fetchall()
 
-    def test_context_manager_protocol(self, tmp_path: Path) -> None:
-        """Cursor works as context manager (__enter__ and __exit__)."""
+    def test_context_manager_closes_the_cursor(self, tmp_path: Path) -> None:
+        """Leaving the with block closes the cursor, so its result is gone."""
         cassette = tmp_path / "test"
-        table = pa.table({"id": [1]})
-        _populate_cassette(cassette, "SELECT 1", table)
-        with ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette) as cursor:
+        populate_cassette(cassette, [("SELECT 1", pa.table({"id": [1]}))])
+        with make_cursor(real_cursor=None, mode="none", cassette_path=cassette) as cursor:
             cursor.execute("SELECT 1")
-            _ = cursor.fetchall()
-        # After __exit__, cursor is closed — verify no error raised
-
-    def test_all_methods_exist_without_attribute_error(self, tmp_path: Path) -> None:
-        """PROXY-05: all required methods exist (no AttributeError for any)."""
-        cassette = tmp_path / "test"
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
-        required_methods = [
-            "execute",
-            "fetch_arrow_table",
-            "fetchall",
-            "fetchone",
-            "fetchmany",
-            "close",
-            "__enter__",
-            "__exit__",
-        ]
-        required_properties = ["description", "rowcount"]
-        for method_name in required_methods:
-            assert hasattr(cursor, method_name), (
-                f"ReplayCursor missing required method: {method_name}"
-            )
-        for prop_name in required_properties:
-            assert hasattr(cursor, prop_name), (
-                f"ReplayCursor missing required property: {prop_name}"
-            )
+            assert cursor.fetchall() == [(1,)]
+        with pytest.raises(ProgrammingError):
+            cursor.fetchall()
 
 
 class TestReplayConnectionDriverGuard:
@@ -154,7 +96,7 @@ class TestReplayConnectionDriverGuard:
         cassette = tmp_path / "test"
         # 'adbc_driver_completely_nonexistent' does not exist.
         # If it were imported, ModuleNotFoundError would be raised here.
-        conn = ReplayConnection(
+        conn = make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -168,7 +110,7 @@ class TestReplayConnectionDriverGuard:
     def test_cursor_returns_replay_cursor(self, tmp_path: Path) -> None:
         """PROXY-01: ReplayConnection.cursor() returns ReplayCursor."""
         cassette = tmp_path / "test"
-        conn = ReplayConnection(
+        conn = make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -182,8 +124,8 @@ class TestReplayConnectionDriverGuard:
         """ReplayConnection works as context manager."""
         cassette = tmp_path / "test"
         table = pa.table({"id": [1]})
-        _populate_cassette(cassette, "SELECT 1", table)
-        with ReplayConnection(
+        populate_cassette(cassette, [("SELECT 1", table)])
+        with make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -196,10 +138,6 @@ class TestReplayConnectionDriverGuard:
 class TestCassetteMissError:
     """CassetteMissError must be raised (not KeyError or FileNotFoundError) on miss (PROXY-06)."""
 
-    def test_is_exception_subclass(self) -> None:
-        """CassetteMissError is a Python Exception."""
-        assert issubclass(CassetteMissError, Exception)
-
     def test_directory_missing_message(self) -> None:
         """directory_missing() creates error with cassette path in message."""
         err = CassetteMissError.directory_missing(
@@ -207,9 +145,10 @@ class TestCassetteMissError:
             normalised_sql="SELECT * FROM foo",
             cassette_path=Path("tests/cassettes/my_test"),
         )
-        assert isinstance(err, CassetteMissError)
-        assert "tests/cassettes/my_test" in str(err)
-        assert "record first" in str(err).lower() or "does not exist" in str(err).lower()
+        assert str(err).startswith(
+            "Cassette directory does not exist — record first.\n"
+            "  Cassette path: tests/cassettes/my_test\n"
+        )
 
     def test_interaction_missing_message(self) -> None:
         """interaction_missing() creates error with interaction index in message."""
@@ -219,17 +158,9 @@ class TestCassetteMissError:
             normalised_sql="SELECT id FROM users",
             cassette_path=Path("tests/cassettes/my_test"),
         )
-        assert isinstance(err, CassetteMissError)
-        assert "2" in str(err)  # interaction index visible
-        assert "tests/cassettes/my_test" in str(err)
-
-    def test_not_key_error(self) -> None:
-        """CassetteMissError is not a KeyError."""
-        assert not issubclass(CassetteMissError, KeyError)
-
-    def test_not_file_not_found_error(self) -> None:
-        """CassetteMissError is not a FileNotFoundError."""
-        assert not issubclass(CassetteMissError, FileNotFoundError)
+        assert str(err).startswith(
+            "Interaction 2 not found in cassette.\n  Cassette path:  tests/cassettes/my_test\n"
+        )
 
     def test_raw_and_normalised_sql_in_message(self) -> None:
         """Both raw and normalised SQL appear in the error message."""
@@ -246,6 +177,17 @@ class TestCassetteMissError:
     def test_raised_on_missing_cassette(self, tmp_path: Path) -> None:
         """PROXY-06: CassetteMissError raised on missing cassette in none mode."""
         cassette = tmp_path / "nonexistent"
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         with pytest.raises(CassetteMissError):
             cursor.execute("SELECT 1")
+
+    def test_miss_names_the_position_of_the_missed_query(self, tmp_path: Path) -> None:
+        """The error names the test's query that missed, not the cassette's length."""
+        cassette = tmp_path / "two"
+        populate_cassette(
+            cassette, [("SELECT 1", pa.table({"n": [0]})), ("SELECT 2", pa.table({"n": [1]}))]
+        )
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor.execute("SELECT 1")
+        with pytest.raises(CassetteMissError, match=r"^Interaction 1 not found"):
+            cursor.execute("SELECT 3")

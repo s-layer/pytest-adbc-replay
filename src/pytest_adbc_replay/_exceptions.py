@@ -39,7 +39,12 @@ class CassetteMissError(Exception):
         normalised_sql: str,
         cassette_path: Path,
     ) -> CassetteMissError:
-        """Create error for when interaction N is not found in an existing cassette."""
+        """
+        Create error for when interaction N is not found in an existing cassette.
+
+        ``interaction_index`` is the position, from 0, of the missed query among the
+        queries the test ran on this cassette.
+        """
         msg = (
             f"Interaction {interaction_index} not found in cassette.\n"
             f"  Cassette path:  {cassette_path}\n"

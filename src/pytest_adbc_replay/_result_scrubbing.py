@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pyarrow as pa
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
 
 REDACTED = "REDACTED"
 
 
 def result_keys_for_driver(
-    global_keys: list[str],
-    per_driver_keys: dict[str, list[str]],
+    global_keys: Sequence[str],
+    per_driver_keys: Mapping[str, Sequence[str]],
     driver_name: str | None,
 ) -> frozenset[str]:
     """

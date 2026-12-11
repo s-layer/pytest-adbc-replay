@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import json
 from pathlib import Path  # noqa: TC003
-from unittest.mock import MagicMock
 
 import pyarrow as pa
 import pytest  # noqa: TC002
 
 from pytest_adbc_replay._cassette_io import interaction_file_paths, read_arrow_table
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._result_scrubbing import result_keys_for_driver, scrub_result_table
+from tests.unit.helpers import make_cursor, mock_real_cursor
 
 # A trimmed Databricks ``DESCRIBE TABLE EXTENDED ... AS JSON`` row.
 _DESCRIBE_JSON = json.dumps(
@@ -154,20 +153,14 @@ class TestResultKeysForDriver:
         assert result_keys_for_driver([], {"other": ["owner"]}, "drv") == frozenset()
 
 
-def _mock_real_cursor(table: pa.Table) -> MagicMock:
-    mock = MagicMock()
-    mock.fetch_arrow_table.return_value = table
-    return mock
-
-
 class TestRecordWritesScrubbedResult:
     """ReplayCursor scrubs the result before writing it, in every record mode."""
 
     @pytest.mark.parametrize("mode", ["once", "new_episodes", "all"])
     def test_cassette_arrow_is_scrubbed(self, tmp_path: Path, mode: str) -> None:
         cassette = tmp_path / "c"
-        cursor = ReplayCursor(
-            real_cursor=_mock_real_cursor(_describe_table()),
+        cursor = make_cursor(
+            real_cursor=mock_real_cursor(_describe_table()),
             mode=mode,
             cassette_path=cassette,
             scrub_result_keys_global=["owner"],
@@ -183,8 +176,8 @@ class TestRecordWritesScrubbedResult:
 
     def test_recording_test_sees_scrubbed_result(self, tmp_path: Path) -> None:
         """The recording run returns what replay will return, not the live value."""
-        cursor = ReplayCursor(
-            real_cursor=_mock_real_cursor(_describe_table()),
+        cursor = make_cursor(
+            real_cursor=mock_real_cursor(_describe_table()),
             mode="once",
             cassette_path=tmp_path / "c",
             scrub_result_keys_global=["owner"],
@@ -195,15 +188,15 @@ class TestRecordWritesScrubbedResult:
 
     def test_replay_returns_scrubbed_result(self, tmp_path: Path) -> None:
         cassette = tmp_path / "c"
-        recorder = ReplayCursor(
-            real_cursor=_mock_real_cursor(_describe_table()),
+        recorder = make_cursor(
+            real_cursor=mock_real_cursor(_describe_table()),
             mode="once",
             cassette_path=cassette,
             scrub_result_keys_global=["owner"],
         )
         recorder.execute("DESCRIBE x")
 
-        replayer = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        replayer = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         replayer.execute("DESCRIBE x")
         text = replayer.fetch_arrow_table().column("json_metadata")[0].as_py()
         assert json.loads(text)["owner"] == "REDACTED"
@@ -211,8 +204,8 @@ class TestRecordWritesScrubbedResult:
     def test_per_driver_keys_apply_only_to_that_driver(self, tmp_path: Path) -> None:
         for driver, expected in (("drv_a", "REDACTED"), ("drv_b", "someone@example.com")):
             cassette = tmp_path / driver
-            cursor = ReplayCursor(
-                real_cursor=_mock_real_cursor(_describe_table()),
+            cursor = make_cursor(
+                real_cursor=mock_real_cursor(_describe_table()),
                 mode="once",
                 cassette_path=cassette,
                 scrub_result_keys_per_driver={"drv_a": ["owner"]},
@@ -226,8 +219,8 @@ class TestRecordWritesScrubbedResult:
     def test_no_keys_writes_result_unchanged(self, tmp_path: Path) -> None:
         cassette = tmp_path / "c"
         table = _describe_table()
-        cursor = ReplayCursor(
-            real_cursor=_mock_real_cursor(table), mode="once", cassette_path=cassette
+        cursor = make_cursor(
+            real_cursor=mock_real_cursor(table), mode="once", cassette_path=cassette
         )
         cursor.execute("DESCRIBE x")
         _, arrow_path, _ = interaction_file_paths(cassette, 0)

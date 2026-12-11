@@ -7,16 +7,13 @@ and verify the plugin is loaded, the fixture is available, and the CLI option wo
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import pytest
 
 from pytest_adbc_replay.plugin import (
     _parse_dialect,
     _parse_differentiator_keys,
     _parse_scrub_keys,
 )
-
-if TYPE_CHECKING:
-    import pytest
 
 
 class TestPluginDiscovery:
@@ -157,7 +154,7 @@ class TestCassettePathResolution:
                     request=request,
                 )
                 # cassette_path should include the test name
-                assert "test_cassette_path_from_node_id" in str(conn._cassette_path)
+                assert "test_cassette_path_from_node_id" in str(conn._config.cassette_path)
         """
         )
         result = pytester.runpytest("-v")
@@ -175,7 +172,7 @@ class TestCassettePathResolution:
                     "adbc_driver_nonexistent",
                     request=request,
                 )
-                assert "custom_name" in str(conn._cassette_path)
+                assert "custom_name" in str(conn._config.cassette_path)
         """
         )
         result = pytester.runpytest("-v")
@@ -269,6 +266,14 @@ class TestIniConfig:
         )
         result = pytester.runpytest("-v")
         result.assert_outcomes(passed=1)
+
+    def test_unknown_record_mode_in_ini_is_a_usage_error(self, pytester: pytest.Pytester) -> None:
+        """A misspelt adbc_record_mode stops the run instead of replaying nothing."""
+        pytester.makeini("[pytest]\nadbc_record_mode = onec\n")
+        pytester.makepyfile("def test_pass(): pass")
+        result = pytester.runpytest()
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+        result.stderr.fnmatch_lines(["*adbc_record_mode*'onec'*none, once, new_episodes, all*"])
 
     def test_cli_overrides_ini(self, pytester: pytest.Pytester) -> None:
         """CONF-02: CLI --adbc-record takes precedence over adbc_record_mode ini."""
@@ -535,8 +540,8 @@ class TestPerDriverDialect:
             @pytest.mark.adbc_cassette("test_dialect_applied")
             def test_dialect_applied(adbc_replay, request):
                 conn = adbc_replay.wrap("adbc_driver_sqlite.dbapi", request=request)
-                assert conn._dialect == "sqlite", (
-                    f"Expected sqlite, got {conn._dialect!r}"
+                assert conn._config.dialect == "sqlite", (
+                    f"Expected sqlite, got {conn._config.dialect!r}"
                 )
         """
         )
@@ -553,8 +558,8 @@ class TestPerDriverDialect:
             @pytest.mark.adbc_cassette("test_global_fallback")
             def test_global_fallback(adbc_replay, request):
                 conn = adbc_replay.wrap("adbc_driver_sqlite.dbapi", request=request)
-                assert conn._dialect == "snowflake", (
-                    f"Expected snowflake (global fallback), got {conn._dialect!r}"
+                assert conn._config.dialect == "snowflake", (
+                    f"Expected snowflake (global fallback), got {conn._config.dialect!r}"
                 )
         """
         )
@@ -575,8 +580,8 @@ class TestPerDriverDialect:
                     request=request,
                     dialect="bigquery",
                 )
-                assert conn._dialect == "bigquery", (
-                    f"Expected bigquery (explicit arg), got {conn._dialect!r}"
+                assert conn._config.dialect == "bigquery", (
+                    f"Expected bigquery (explicit arg), got {conn._config.dialect!r}"
                 )
         """
         )
