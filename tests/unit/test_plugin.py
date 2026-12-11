@@ -7,16 +7,13 @@ and verify the plugin is loaded, the fixture is available, and the CLI option wo
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import pytest
 
 from pytest_adbc_replay.plugin import (
     _parse_dialect,
     _parse_differentiator_keys,
     _parse_scrub_keys,
 )
-
-if TYPE_CHECKING:
-    import pytest
 
 
 class TestPluginDiscovery:

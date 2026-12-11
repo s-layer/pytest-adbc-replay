@@ -131,7 +131,8 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Register adbc_cassette marker to suppress PytestUnknownMarkWarning."""
+    """Check the record mode and register the adbc_cassette marker."""
+    _record_mode(config)
     config.addinivalue_line(
         "markers",
         (
@@ -233,11 +234,30 @@ def _parse_differentiator_keys(lines: list[str]) -> tuple[str, ...]:
     return tuple(keys)
 
 
+def _record_mode(config: pytest.Config) -> str:
+    """
+    Return the record mode: ``--adbc-record`` if given, else the ``adbc_record_mode`` ini key.
+
+    Raises:
+        pytest.UsageError: If the ini key names no record mode. (argparse already checks
+            the CLI flag.) An unknown mode would match no branch of ``execute()`` and
+            silently return empty results.
+    """
+    cli_mode = cast("str | None", config.getoption("--adbc-record"))
+    if cli_mode is not None:
+        return cli_mode
+    ini_mode = cast("str", config.getini("adbc_record_mode")).strip() or "none"
+    if ini_mode not in _RECORD_MODES:
+        raise pytest.UsageError(
+            f"adbc_record_mode = {ini_mode!r} is not a record mode; "
+            f"use one of: {', '.join(_RECORD_MODES)}."
+        )
+    return ini_mode
+
+
 def _build_session_from_config(config: pytest.Config) -> ReplaySession:
     """Build a ReplaySession from pytest config. Used by auto-patch initialization."""
-    cli_mode = cast("str | None", config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
+    mode = _record_mode(config)
 
     raw_cassette_dir: str = cast("str", config.getini("adbc_cassette_dir")) or "tests/cassettes"
     cassette_dir = Path(raw_cassette_dir)
@@ -379,11 +399,8 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
 
 
 def pytest_report_header(config: pytest.Config) -> str:
-    """Display active record mode in the pytest session header (DX-01)."""
-    cli_mode = cast("str | None", config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
-    return f"adbc-replay: record mode = {mode}"
+    """Display active record mode in the pytest session header."""
+    return f"adbc-replay: record mode = {_record_mode(config)}"
 
 
 @pytest.fixture(scope="session")
@@ -480,9 +497,7 @@ def adbc_replay(
             "adbc_scrubber must return a callable or None, "
             f"got {type(adbc_scrubber).__name__}: {adbc_scrubber!r}"
         )
-    cli_mode = cast("str | None", request.config.getoption("--adbc-record"))
-    ini_mode: str = cast("str", request.config.getini("adbc_record_mode")) or "none"
-    mode: str = cli_mode if cli_mode is not None else ini_mode
+    mode = _record_mode(request.config)
 
     raw_cassette_dir: str = (
         cast("str", request.config.getini("adbc_cassette_dir")) or "tests/cassettes"
