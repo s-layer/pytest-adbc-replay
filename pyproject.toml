@@ -1,6 +1,6 @@
 [project]
 name = "pytest-adbc-replay"
-version = "1.3.0"
+version = "1.4.0"
 description = "pytest plugin to record and replay ADBC database queries"
 readme = "README.md"
 authors = [

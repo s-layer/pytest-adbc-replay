@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.4.0] - 2026-12-11
+
+### Features
+
+- Param serialiser handlers have a type: `SerialiserHandler`, a `TypedDict` exported from `pytest_adbc_replay`, with a required `serialise` callable. `deserialise` is still accepted but nothing calls it.
+
+### Changes
+
+- A handler in `adbc_param_serialisers` without a callable `serialise`, such as a bare callable (`{np.ndarray: lambda a: a.tolist()}`, the shape the docs used to show), now raises `TypeError` when the test opens a cursor. It used to fail later, with an unclear error at `execute()` time. Write it as `{np.ndarray: {"serialise": lambda a: a.tolist()}}`.
+- A non-callable `adbc_scrubber` now makes the `adbc_replay` fixture raise `TypeError`. It used to be skipped without a word, so the values it should have scrubbed went into the cassette.
+- An unknown `adbc_record_mode` in the ini file (for example `onec`) now stops the run with a usage error at startup. It used to run every test with empty results.
+
+### Fixes
+
+- A query whose params were scrubbed now replays. Recording keyed the interaction on the scrubbed params, while replay keyed on the live ones, so the query raised `CassetteMissError` in `none` mode and was recorded again on every `new_episodes` run. Recording and replay now build the key the same way, from the serialised and scrubbed params. Cassettes recorded with a scrubber already store the scrubbed key, so they need no re-recording.
+- Chaining `|` on `NO_DEFAULT_SERIALISERS` (`NO_DEFAULT_SERIALISERS | {A: h} | {B: h}`) kept only the last entry. It now keeps every entry.
+- A handler for a subclass of a built-in type, such as `pandas.Timestamp`, is now used. The built-in `datetime` handler used to win. Lookup now walks the value's class hierarchy and picks the most specific handler.
+- A cassette with more than 999 interactions now replays in recorded order. Files were sorted by name, so `1000_` came before `101_`.
+- A replay miss's "Interaction N not found" message now names the position of the query that missed, not the cassette's length.
+
 ## [1.3.0] - 2026-10-27
 
 ### Changes
