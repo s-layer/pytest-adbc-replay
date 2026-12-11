@@ -35,7 +35,8 @@ class _AutoPatchState:
         current_item: The running test; set in pytest_runtest_setup, cleared in teardown.
         session: The ReplaySession patched connections are made from. Built from config
             at session start, then replaced by the adbc_replay fixture's session, which
-            also carries the serialisers and scrubber.
+            also carries the serialisers and scrubber. The autouse
+            _adbc_auto_patch_session fixture resolves adbc_replay before the first test.
     """
 
     current_item: pytest.Item | None = None
@@ -316,9 +317,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     if not driver_names:
         return
 
-    # Initialize the session state eagerly from config so it's available before
-    # the adbc_replay fixture is first requested. The adbc_replay fixture will
-    # overwrite this with an instance that includes param_serialisers/scrubber.
+    # Initialize the session state eagerly from config, for a connect() made before
+    # the first test. The autouse _adbc_auto_patch_session fixture replaces it with
+    # the adbc_replay fixture's session, which includes param_serialisers/scrubber.
     patch_session = _build_session_from_config(session.config)
     _auto_patch_state.session = patch_session
 
@@ -521,6 +522,23 @@ def adbc_replay(
     # and scrubber, which patched connect() calls must use too.
     _auto_patch_state.session = session
     return session
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _adbc_auto_patch_session(request: pytest.FixtureRequest) -> None:  # pyright: ignore[reportUnusedFunction]
+    """
+    With ``adbc_auto_patch`` set, build the ``adbc_replay`` session before any test runs.
+
+    Patched ``connect()`` calls read their session from ``_auto_patch_state``, which
+    only the ``adbc_replay`` fixture fills with the ``adbc_scrubber`` and
+    ``adbc_param_serialisers`` values. Resolving it here, once, means a suite that
+    relies on auto-patch alone, requesting no fixture, still scrubs and serialises
+    as configured. As an autouse session fixture it is set up before the session
+    fixtures a test requests, so a session-scoped connection fixture gets it too.
+    Without ``adbc_auto_patch`` it does nothing.
+    """
+    if request.config.getini("adbc_auto_patch"):
+        request.getfixturevalue("adbc_replay")
 
 
 @pytest.fixture
