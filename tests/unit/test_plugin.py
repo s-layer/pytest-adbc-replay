@@ -270,6 +270,14 @@ class TestIniConfig:
         result = pytester.runpytest("-v")
         result.assert_outcomes(passed=1)
 
+    def test_unknown_record_mode_in_ini_is_a_usage_error(self, pytester: pytest.Pytester) -> None:
+        """A misspelt adbc_record_mode stops the run instead of replaying nothing."""
+        pytester.makeini("[pytest]\nadbc_record_mode = onec\n")
+        pytester.makepyfile("def test_pass(): pass")
+        result = pytester.runpytest()
+        assert result.ret == pytest.ExitCode.USAGE_ERROR
+        result.stderr.fnmatch_lines(["*adbc_record_mode*'onec'*none, once, new_episodes, all*"])
+
     def test_cli_overrides_ini(self, pytester: pytest.Pytester) -> None:
         """CONF-02: CLI --adbc-record takes precedence over adbc_record_mode ini."""
         pytester.makeini("[pytest]\nadbc_record_mode = once\n")
