@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
+from pytest_adbc_replay._cassette_config import RECORD_MODES
 from pytest_adbc_replay._session import _DEFAULT_CASSETTE_DIR, ReplaySession
 
 if TYPE_CHECKING:
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
     from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
-_RECORD_MODES = ("none", "once", "new_episodes", "all")
+_RECORD_MODES = RECORD_MODES
 
 # --- Auto-patch state -----------------------------------------------------------
 

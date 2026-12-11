@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 from pathlib import Path  # noqa: TC003
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -10,6 +9,7 @@ from unittest.mock import MagicMock
 import pyarrow as pa
 import pytest
 
+from pytest_adbc_replay._cassette_config import CassetteConfig
 from pytest_adbc_replay._cassette_io import (
     cassette_has_interactions,
     load_all_interactions,
@@ -35,13 +35,6 @@ def _make_recording_connection(cassette: Path, mode: str) -> ReplayConnection:
     Each real cursor returns a one-row table holding the SQL it executed, so a test
     can tell from the recorded result which query produced it.
     """
-    conn = make_connection(
-        driver_module_name="adbc_driver_test",
-        db_kwargs={},
-        mode="none",  # avoid a real driver import
-        cassette_path=cassette,
-    )
-    conn._config = dataclasses.replace(conn._config, mode=mode)
 
     def _make_real_cursor() -> MagicMock:
         real = MagicMock()
@@ -54,8 +47,11 @@ def _make_recording_connection(cassette: Path, mode: str) -> ReplayConnection:
 
     real_conn = MagicMock()
     real_conn.cursor.side_effect = _make_real_cursor
-    conn._real_conn = real_conn
-    return conn
+
+    def _connect(**_kwargs: object) -> MagicMock:
+        return real_conn
+
+    return make_connection(db_kwargs={}, mode=mode, cassette_path=cassette, connect_fn=_connect)
 
 
 def _recorded_sql(cassette: Path) -> list[str]:
@@ -524,3 +520,15 @@ class TestSessionCassetteState:
         assert session.cassette_state(None, tmp_path / "c") is not session.cassette_state(
             None, tmp_path / "c"
         )
+
+
+class TestUnknownMode:
+    """An unknown record mode is refused wherever a session or connection is built."""
+
+    def test_replay_session_rejects_unknown_mode(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match=r"'onec' is not a record mode"):
+            ReplaySession(mode="onec", cassette_dir=tmp_path)
+
+    def test_cassette_config_rejects_unknown_mode(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match=r"'onec' is not a record mode"):
+            CassetteConfig(mode="onec", cassette_path=tmp_path / "c")

@@ -8,15 +8,8 @@ import pyarrow as pa
 import pytest
 from adbc_driver_manager.dbapi import ProgrammingError
 
-from pytest_adbc_replay._cassette_io import (
-    interaction_file_paths,
-    write_arrow_table,
-    write_params_json,
-    write_sql_file,
-)
 from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
-from pytest_adbc_replay._normaliser import normalise_sql
 from tests.unit.helpers import make_connection, make_cursor, populate_cassette
 
 
@@ -191,12 +184,9 @@ class TestCassetteMissError:
     def test_miss_names_the_position_of_the_missed_query(self, tmp_path: Path) -> None:
         """The error names the test's query that missed, not the cassette's length."""
         cassette = tmp_path / "two"
-        cassette.mkdir()
-        for i, sql in enumerate(["SELECT 1", "SELECT 2"]):
-            sql_path, arrow_path, params_path = interaction_file_paths(cassette, i)
-            write_sql_file(normalise_sql(sql), sql_path)
-            write_arrow_table(pa.table({"n": [i]}), arrow_path)
-            write_params_json(None, params_path)
+        populate_cassette(
+            cassette, [("SELECT 1", pa.table({"n": [0]})), ("SELECT 2", pa.table({"n": [1]}))]
+        )
         cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         cursor.execute("SELECT 1")
         with pytest.raises(CassetteMissError, match=r"^Interaction 1 not found"):

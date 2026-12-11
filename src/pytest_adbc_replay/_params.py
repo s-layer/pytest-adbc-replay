@@ -141,20 +141,21 @@ def build_registry(user_serialisers: SerialiserRegistry | None) -> SerialiserReg
     return {**_BUILTIN_SERIALISERS, **user_serialisers}
 
 
-def _find_handler(typ: type[Any], registry: SerialiserRegistry) -> SerialiserHandler | None:
+def _find_handler(v: Any, registry: SerialiserRegistry) -> SerialiserHandler | None:
     """
-    Return the handler registered for the most specific type a value is an instance of.
+    Return the handler registered for the most specific type ``v`` is an instance of.
 
     The value's own class and its bases are tried in MRO order, so a handler for a subclass
     (``pandas.Timestamp``) wins over one for its base (``datetime``) whatever order they were
     registered in. A type that is not a base class, such as an ABC with registered virtual
-    subclasses, is matched with ``issubclass`` afterwards, in registration order.
+    subclasses or a ``runtime_checkable`` Protocol, is matched with ``isinstance`` afterwards,
+    in registration order.
     """
-    for cls in typ.__mro__:
+    for cls in type(v).__mro__:
         if cls in registry:
             return registry[cls]
     for registered, handler in registry.items():
-        if issubclass(typ, registered):
+        if isinstance(v, registered):
             return handler
     return None
 
@@ -163,15 +164,16 @@ def _serialise_value(v: Any, registry: SerialiserRegistry) -> Any:
     """Serialise a single parameter value to a JSON-safe form."""
     if v is None:
         return None
-    # JSON-native types pass through unchanged
-    if isinstance(v, bool):
-        return v  # bool before int — bool is a subclass of int
-    if isinstance(v, (int, float, str)):
+    # JSON-native types pass through unchanged. A subclass of one (an IntEnum, numpy.float64)
+    # goes to its registered handler first, and passes through only when there is none.
+    if type(v) in (bool, int, float, str):
         return v
-    handler = _find_handler(type(v), registry)
+    handler = _find_handler(v, registry)
     if handler is not None:
         result: Any = handler["serialise"](v)
         return result
+    if isinstance(v, (int, float, str)):
+        return v
     raise TypeError(
         f"Cannot serialise parameter of type {type(v).__qualname__!r}.\n"
         f"Register a custom handler via the adbc_param_serialisers fixture:\n\n"

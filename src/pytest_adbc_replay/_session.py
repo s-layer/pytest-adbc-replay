@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pytest_adbc_replay._cassette_config import CassetteConfig
+from pytest_adbc_replay._cassette_config import CassetteConfig, check_record_mode
 from pytest_adbc_replay._cassette_path import node_id_to_cassette_path
 from pytest_adbc_replay._cassette_state import CassetteState
 
@@ -28,6 +28,9 @@ class ReplaySession:
 
     Holds configuration (mode, cassette dir). Per-test cassette state
     is created via .wrap(), called from function-scoped user fixtures.
+
+    Raises:
+        ValueError: If ``mode`` is not ``none``, ``once``, ``new_episodes`` or ``all``.
     """
 
     def __init__(
@@ -44,6 +47,7 @@ class ReplaySession:
         scrub_result_keys_per_driver: dict[str, list[str]] | None = None,
         differentiator_keys_default: tuple[str, ...] = ("driver",),
     ) -> None:
+        check_record_mode(mode)
         self.mode = mode
         self.cassette_dir = cassette_dir
         self.param_serialisers = param_serialisers

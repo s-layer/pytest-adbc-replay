@@ -12,6 +12,20 @@ if TYPE_CHECKING:
     from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
+RECORD_MODES = ("none", "once", "new_episodes", "all")
+"""Every record mode, in the order the docs list them."""
+
+
+def check_record_mode(mode: str) -> None:
+    """
+    Raise ``ValueError`` unless ``mode`` is a record mode.
+
+    An unknown mode would match no branch of ``execute()`` and silently return empty results.
+    """
+    if mode not in RECORD_MODES:
+        msg = f"{mode!r} is not a record mode; use one of: {', '.join(RECORD_MODES)}."
+        raise ValueError(msg)
+
 
 @dataclass(frozen=True)
 class CassetteConfig:
@@ -41,3 +55,7 @@ class CassetteConfig:
     scrub_result_keys_global: Sequence[str] = ()
     scrub_result_keys_per_driver: Mapping[str, Sequence[str]] = field(default_factory=dict)
     scrubber: Scrubber | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse an unknown record mode."""
+        check_record_mode(self.mode)

@@ -8,13 +8,16 @@
 
 ### Changes
 
-- A handler in `adbc_param_serialisers` without a callable `serialise`, such as a bare callable (`{np.ndarray: lambda a: a.tolist()}`, the shape the docs used to show), now raises `TypeError` when the test opens a cursor. It used to fail later, with an unclear error at `execute()` time. Write it as `{np.ndarray: {"serialise": lambda a: a.tolist()}}`.
+- A handler in `adbc_param_serialisers` without a callable `serialise`, such as a bare callable (`{np.ndarray: lambda a: a.tolist()}`, the shape the docs used to show), now raises `TypeError` when a test opens a cursor, including tests that never pass a value of that type. It used to fail only at `execute()` with a value of that type, with an unclear error. Write it as `{np.ndarray: {"serialise": lambda a: a.tolist()}}`.
 - A non-callable `adbc_scrubber` now makes the `adbc_replay` fixture raise `TypeError`. It used to be skipped without a word, so the values it should have scrubbed went into the cassette.
 - An unknown `adbc_record_mode` in the ini file (for example `onec`) now stops the run with a usage error at startup. It used to run every test with empty results.
+- `ReplaySession` and `CassetteConfig` now raise `ValueError` for an unknown record mode, for the same reason.
+- A param that subclasses `int`, `float` or `str` (an `IntEnum`, `numpy.float64`) now goes to the handler registered for its type, when there is one, instead of being stored as the plain number or string. Without a handler it is stored as before.
 
 ### Fixes
 
 - A query whose params were scrubbed now replays. Recording keyed the interaction on the scrubbed params, while replay keyed on the live ones, so the query raised `CassetteMissError` in `none` mode and was recorded again on every `new_episodes` run. Recording and replay now build the key the same way, from the serialised and scrubbed params. Cassettes recorded with a scrubber already store the scrubbed key, so they need no re-recording.
+- **Re-recording:** two kinds of 1.3 cassette can stop replaying, because the param form they match on changes. A cassette recorded before you added a scrubber stores the unscrubbed value, while replay now looks for the scrubbed one. A cassette whose params a different handler now serialises (a subclass handler that now wins over the built-in `datetime` one, a handler for an `IntEnum` or a `float` subclass that used to be skipped, or `NO_DEFAULT_SERIALISERS | {date: h1, datetime: h2}`, where a `datetime` used to go to `h1`) stores the old form. Re-record those cassettes with `--adbc-record=all`.
 - Chaining `|` on `NO_DEFAULT_SERIALISERS` (`NO_DEFAULT_SERIALISERS | {A: h} | {B: h}`) kept only the last entry. It now keeps every entry.
 - A handler for a subclass of a built-in type, such as `pandas.Timestamp`, is now used. The built-in `datetime` handler used to win. Lookup now walks the value's class hierarchy and picks the most specific handler.
 - A cassette with more than 999 interactions now replays in recorded order. Files were sorted by name, so `1000_` came before `101_`.

@@ -9,13 +9,6 @@ import pyarrow as pa
 import pytest
 from adbc_driver_manager.dbapi import ProgrammingError
 
-from pytest_adbc_replay._cassette_io import (
-    interaction_file_paths,
-    write_arrow_table,
-    write_params_json,
-    write_sql_file,
-)
-from pytest_adbc_replay._normaliser import normalise_sql
 from tests.unit.helpers import executed_cursor, make_cursor, populate_cassette, replay_cursor
 
 if TYPE_CHECKING:
@@ -134,13 +127,8 @@ class TestFetchArrow:
     def test_fresh_execute_resets_consumption(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
         cassette = tmp_path / "test"
-        populate_cassette(cassette, [("SELECT 1", table)])
-        # Record a second identical interaction so the queue has two entries.
-        sql_path, arrow_path, params_path = interaction_file_paths(cassette, 1)
-        canonical = normalise_sql("SELECT 1")
-        write_sql_file(canonical, sql_path)
-        write_arrow_table(table, arrow_path)
-        write_params_json(None, params_path)
+        # Two identical interactions, so the queue has two entries.
+        populate_cassette(cassette, [("SELECT 1", table)] * 2)
 
         cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         cursor.execute("SELECT 1")

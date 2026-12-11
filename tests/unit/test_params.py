@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from enum import IntEnum
+from typing import Protocol, runtime_checkable
 
 import pytest
 
@@ -121,3 +123,42 @@ class TestHandlerLookup:
         registry = build_registry(None)
         result = serialise_params([datetime(2026, 1, 1, 12)], registry)  # noqa: DTZ001
         assert result == [{"__type__": "datetime", "value": "2026-01-01T12:00:00"}]
+
+
+class _Score(float):
+    """A float subclass, like ``numpy.float64``."""
+
+
+class _Tier(IntEnum):
+    GOLD = 1
+
+
+@runtime_checkable
+class _HasValue(Protocol):
+    value: int
+
+
+class _Boxed:
+    def __init__(self, value: int) -> None:
+        self.value = value
+
+
+class TestHandlerLookupEdges:
+    """Handlers for subclasses of JSON-native types and for Protocol keys."""
+
+    def test_handler_for_a_float_subclass_is_used(self) -> None:
+        registry = build_registry({_Score: {"serialise": lambda v: {"f64": float(v)}}})
+        assert serialise_params([_Score(1.5)], registry) == [{"f64": 1.5}]
+
+    def test_handler_for_an_int_enum_is_used(self) -> None:
+        registry = build_registry({_Tier: {"serialise": lambda v: v.name}})
+        assert serialise_params([_Tier.GOLD], registry) == ["GOLD"]
+
+    def test_unhandled_subclass_of_a_native_type_passes_through(self) -> None:
+        registry = build_registry(None)
+        assert serialise_params([_Score(2.5), _Tier.GOLD], registry) == [2.5, 1]
+
+    def test_runtime_checkable_protocol_with_data_member_is_matched(self) -> None:
+        # issubclass() refuses a Protocol with non-method members; isinstance() does not.
+        registry = build_registry({_HasValue: {"serialise": lambda v: v.value}})
+        assert serialise_params([_Boxed(7)], registry) == [7]
