@@ -22,10 +22,10 @@ class _NoDefaultSerialisers(dict):  # type: ignore[type-arg]
     """
 
     def __or__(self, other: dict) -> _NoDefaultSerialisers:  # type: ignore[override]
-        return _NoDefaultSerialisers(other)
+        return _NoDefaultSerialisers({**self, **other})
 
     def __ror__(self, other: dict) -> _NoDefaultSerialisers:  # type: ignore[override]
-        return _NoDefaultSerialisers(other)
+        return _NoDefaultSerialisers({**other, **self})
 
 
 NO_DEFAULT_SERIALISERS: _NoDefaultSerialisers = _NoDefaultSerialisers()
