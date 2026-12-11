@@ -85,7 +85,6 @@ def _des_uuid(d: dict[str, Any]) -> UUID:
 
 
 # Built-in type registry — covers the most common non-JSON-native Python types.
-# Note: datetime must appear before date because datetime is a subclass of date.
 _BUILTIN_SERIALISERS: dict[type[Any], dict[str, Any]] = {
     datetime: {"serialise": _ser_datetime, "deserialise": _des_datetime},
     date: {"serialise": _ser_date, "deserialise": _des_date},
@@ -136,6 +135,26 @@ def build_registry(
     return {**_BUILTIN_SERIALISERS, **user_serialisers}
 
 
+def _find_handler(
+    typ: type[Any], registry: dict[type[Any], dict[str, Any]]
+) -> dict[str, Any] | None:
+    """
+    Return the handler registered for the most specific type a value is an instance of.
+
+    The value's own class and its bases are tried in MRO order, so a handler for a subclass
+    (``pandas.Timestamp``) wins over one for its base (``datetime``) whatever order they were
+    registered in. A type that is not a base class, such as an ABC with registered virtual
+    subclasses, is matched with ``issubclass`` afterwards, in registration order.
+    """
+    for cls in typ.__mro__:
+        if cls in registry:
+            return registry[cls]
+    for registered, handler in registry.items():
+        if issubclass(typ, registered):
+            return handler
+    return None
+
+
 def _serialise_value(v: Any, registry: dict[type[Any], dict[str, Any]]) -> Any:
     """Serialise a single parameter value to a JSON-safe form."""
     if v is None:
@@ -145,11 +164,10 @@ def _serialise_value(v: Any, registry: dict[type[Any], dict[str, Any]]) -> Any:
         return v  # bool before int — bool is a subclass of int
     if isinstance(v, (int, float, str)):
         return v
-    # Check registry in insertion order
-    for typ, handler in registry.items():
-        if isinstance(v, typ):
-            result: Any = handler["serialise"](v)
-            return result
+    handler = _find_handler(type(v), registry)
+    if handler is not None:
+        result: Any = handler["serialise"](v)
+        return result
     raise TypeError(
         f"Cannot serialise parameter of type {type(v).__qualname__!r}.\n"
         f"Register a custom handler via the adbc_param_serialisers fixture:\n\n"
