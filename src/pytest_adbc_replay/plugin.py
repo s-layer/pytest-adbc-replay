@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pytest_adbc_replay._cassette_config import RECORD_MODES
+from pytest_adbc_replay._cassette_config import RECORD_MODES, check_record_mode
 from pytest_adbc_replay._session import _DEFAULT_CASSETTE_DIR, ReplaySession
 
 if TYPE_CHECKING:
@@ -22,7 +22,6 @@ if TYPE_CHECKING:
     from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
-_RECORD_MODES = RECORD_MODES
 
 # --- Auto-patch state -----------------------------------------------------------
 
@@ -61,7 +60,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--adbc-record",
         action="store",
         default=None,
-        choices=list(_RECORD_MODES),
+        choices=list(RECORD_MODES),
         help=(
             "ADBC cassette record mode. "
             "none (default): replay only, fail on miss. "
@@ -257,11 +256,10 @@ def _record_mode(config: pytest.Config) -> str:
     if cli_mode is not None:
         return cli_mode
     ini_mode = cast("str", config.getini("adbc_record_mode")).strip() or "none"
-    if ini_mode not in _RECORD_MODES:
-        raise pytest.UsageError(
-            f"adbc_record_mode = {ini_mode!r} is not a record mode; "
-            f"use one of: {', '.join(_RECORD_MODES)}."
-        )
+    try:
+        check_record_mode(ini_mode)
+    except ValueError as exc:
+        raise pytest.UsageError(f"adbc_record_mode = {exc}") from exc
     return ini_mode
 
 

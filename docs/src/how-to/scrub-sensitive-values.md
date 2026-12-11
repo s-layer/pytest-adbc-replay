@@ -86,8 +86,8 @@ With `adbc_auto_patch`, a patched `connect()` only picks up your `adbc_scrubber`
 `adbc_param_serialisers`) once some test in the run has requested the `adbc_replay` fixture.
 Until then it records and replays without them, so a secret can reach the cassette, and a test
 run on its own (`pytest -k ...`) can miss a recording that stored `REDACTED`. Request the fixture
-for every cassette test, for example with `pytestmark = pytest.mark.usefixtures("adbc_replay")`
-in `conftest.py`, or `usefixtures = adbc_replay` in your pytest ini settings.
+for every cassette test, for example with `usefixtures = adbc_replay` in your pytest ini settings,
+or `pytestmark = pytest.mark.usefixtures("adbc_replay")` at the top of each test module.
 
 So keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
 changes between the recording run and the replay run, makes replay miss. Two queries whose params
