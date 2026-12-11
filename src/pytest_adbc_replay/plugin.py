@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from pytest_adbc_replay._session import ReplaySession
+from pytest_adbc_replay._session import _DEFAULT_CASSETTE_DIR, ReplaySession
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -73,7 +73,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "adbc_cassette_dir",
         help="Directory for ADBC cassette files (default: tests/cassettes).",
         type="string",
-        default="tests/cassettes",
+        default=str(_DEFAULT_CASSETTE_DIR),
     )
     parser.addini(
         "adbc_record_mode",
@@ -264,12 +264,22 @@ def _record_mode(config: pytest.Config) -> str:
     return ini_mode
 
 
-def _build_session_from_config(config: pytest.Config) -> ReplaySession:
-    """Build a ReplaySession from pytest config. Used by auto-patch initialization."""
-    mode = _record_mode(config)
+def _build_session_from_config(
+    config: pytest.Config,
+    *,
+    param_serialisers: SerialiserRegistry | None = None,
+    scrubber: Scrubber | None = None,
+) -> ReplaySession:
+    """
+    Build a ReplaySession from the CLI option and ini keys.
 
-    raw_cassette_dir: str = cast("str", config.getini("adbc_cassette_dir")) or "tests/cassettes"
-    cassette_dir = Path(raw_cassette_dir)
+    Args:
+        config: The pytest config to read.
+        param_serialisers: From the adbc_param_serialisers fixture, when there is one.
+        scrubber: From the adbc_scrubber fixture, when there is one.
+    """
+    mode = _record_mode(config)
+    cassette_dir = Path(cast("str", config.getini("adbc_cassette_dir")) or _DEFAULT_CASSETTE_DIR)
 
     raw_dialect_lines: list[str] = cast("list[str]", config.getini("adbc_dialect")) or []
     dialect_global, dialect_per_driver = _parse_dialect(raw_dialect_lines)
@@ -288,8 +298,8 @@ def _build_session_from_config(config: pytest.Config) -> ReplaySession:
     return ReplaySession(
         mode=mode,
         cassette_dir=cassette_dir,
-        param_serialisers=None,
-        scrubber=None,
+        param_serialisers=param_serialisers,
+        scrubber=scrubber,
         dialect_global=dialect_global,
         dialect_per_driver=dialect_per_driver,
         scrub_keys_global=global_keys,
@@ -505,44 +515,11 @@ def adbc_replay(
             "adbc_scrubber must return a callable or None, "
             f"got {type(adbc_scrubber).__name__}: {adbc_scrubber!r}"
         )
-    mode = _record_mode(request.config)
-
-    raw_cassette_dir: str = (
-        cast("str", request.config.getini("adbc_cassette_dir")) or "tests/cassettes"
+    session = _build_session_from_config(
+        request.config, param_serialisers=adbc_param_serialisers, scrubber=adbc_scrubber
     )
-    cassette_dir = Path(raw_cassette_dir)
-
-    raw_dialect_lines: list[str] = cast("list[str]", request.config.getini("adbc_dialect")) or []
-    dialect_global, dialect_per_driver = _parse_dialect(raw_dialect_lines)
-
-    raw_scrub_keys: list[str] = cast("list[str]", request.config.getini("adbc_scrub_keys")) or []
-    global_keys, per_driver_keys = _parse_scrub_keys(raw_scrub_keys)
-
-    raw_result_keys: list[str] = (
-        cast("list[str]", request.config.getini("adbc_scrub_result_keys")) or []
-    )
-    global_result_keys, per_driver_result_keys = _parse_scrub_keys(raw_result_keys)
-
-    raw_diff_keys: list[str] = (
-        cast("list[str]", request.config.getini("adbc_cassette_differentiator_keys")) or []
-    )
-    differentiator_keys = _parse_differentiator_keys(raw_diff_keys)
-
-    session = ReplaySession(
-        mode=mode,
-        cassette_dir=cassette_dir,
-        param_serialisers=adbc_param_serialisers,
-        scrubber=adbc_scrubber,
-        dialect_global=dialect_global,
-        dialect_per_driver=dialect_per_driver,
-        scrub_keys_global=global_keys,
-        scrub_keys_per_driver=per_driver_keys,
-        scrub_result_keys_global=global_result_keys,
-        scrub_result_keys_per_driver=per_driver_result_keys,
-        differentiator_keys_default=differentiator_keys,
-    )
-    # Overwrite the eagerly-initialized session_state (set in pytest_sessionstart)
-    # with this fully-configured instance that includes param_serialisers and scrubber.
+    # Replace the session built at session start: this one also has the serialisers
+    # and scrubber, which patched connect() calls must use too.
     _auto_patch_state.session = session
     return session
 
