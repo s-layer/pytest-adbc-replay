@@ -36,6 +36,13 @@ class TestNoDefaultSerialisers:
         result = NO_DEFAULT_SERIALISERS | {str: h1, bytes: h2}
         assert result == {str: h1, bytes: h2}
 
+    def test_chained_or_keeps_every_entry(self) -> None:
+        h1 = {"serialise": str}
+        h2 = {"serialise": repr}
+        result = NO_DEFAULT_SERIALISERS | {str: h1} | {bytes: h2}
+        assert result == {str: h1, bytes: h2}
+        assert isinstance(result, _NoDefaultSerialisers)
+
 
 class TestBuildRegistry:
     """build_registry() behaviour for all input cases."""
