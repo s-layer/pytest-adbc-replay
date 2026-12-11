@@ -35,6 +35,8 @@ class CassetteState:
         recorded_schemas: Result schema of the first recording of each cassette
             key, filled with replay_queue and never popped, so a schema lookup
             still answers after another connection consumed the recordings.
+        queries_run: How many queries the test has run on this cassette, across all
+            its cursors: the position of the next one, which a replay miss reports.
         write_lock: Serialises cassette writes, the replay-queue load and pops so
             concurrent cursors never take the same interaction index or result.
     """
@@ -43,4 +45,5 @@ class CassetteState:
     once_replay: bool | None = None
     replay_queue: dict[tuple[str, str], deque[pa.Table]] | None = field(default=None, repr=False)
     recorded_schemas: dict[tuple[str, str], pa.Schema] = field(default_factory=dict, repr=False)
+    queries_run: int = 0
     write_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)

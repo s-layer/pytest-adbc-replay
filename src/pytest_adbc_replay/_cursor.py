@@ -167,10 +167,6 @@ class ReplayCursor:
         # Ordered-queue replay: key -> deque of pa.Table results (CASS-06). Replaced
         # on first execute() by the queue shared with the test's other cursors.
         self._replay_queue: dict[tuple[str, str], deque[pa.Table]] = defaultdict(deque)
-        # Interaction count when this cursor last looked: the index the next
-        # recording would take. Written interactions are indexed from the cassette
-        # on disk at write time, since other cursors may have written since.
-        self._record_index: int = 0
         # State shared with every cursor writing this cassette in this test: the
         # 'all' mode wipe and the 'once' mode record/replay decision happen once
         # per test, not once per cursor.
@@ -211,7 +207,6 @@ class ReplayCursor:
                     state.replay_queue[key].append(table)
                     state.recorded_schemas.setdefault(key, table.schema)
             self._replay_queue = state.replay_queue
-            self._record_index = count_interactions(self._cassette_path)
 
     def _cassette_params(self, params: Any) -> Any:
         """Serialise and scrub ``execute()`` params into the form the cassette stores."""
@@ -247,10 +242,9 @@ class ReplayCursor:
             write_sql_file(canonical_sql, sql_path)
             write_arrow_table(table, arrow_path)
             write_params_json(params_raw, params_path)
-        self._record_index = index + 1
         return table
 
-    def _raise_cassette_miss(self, raw_sql: str, canonical_sql: str) -> NoReturn:
+    def _raise_cassette_miss(self, raw_sql: str, canonical_sql: str, query_index: int) -> NoReturn:
         """
         Raise the appropriate CassetteMissError for a missing interaction.
 
@@ -272,20 +266,22 @@ class ReplayCursor:
                 f"  SQL: {raw_sql!r}"
             )
         raise CassetteMissError.interaction_missing(
-            interaction_index=self._record_index,
+            interaction_index=query_index,
             raw_sql=raw_sql,
             normalised_sql=canonical_sql,
             cassette_path=self._cassette_path,
         )
 
-    def _load_from_queue(self, key: tuple[str, str], raw_sql: str, canonical_sql: str) -> pa.Table:
+    def _load_from_queue(
+        self, key: tuple[str, str], raw_sql: str, canonical_sql: str, query_index: int
+    ) -> pa.Table:
         """Pop the next result from the replay queue for this key, or raise CassetteMissError."""
         with self._cassette_state.write_lock:
             queue = self._replay_queue.get(key)
             if queue:
                 return queue.popleft()
         # Nothing in queue — determine appropriate error
-        self._raise_cassette_miss(raw_sql, canonical_sql)
+        self._raise_cassette_miss(raw_sql, canonical_sql, query_index)
 
     def execute(self, operation: str, parameters: Any = None, **kwargs: Any) -> None:
         """
@@ -310,15 +306,18 @@ class ReplayCursor:
         canonical = normalise_sql(operation, self._dialect)
         params_raw = self._cassette_params(parameters)
         key = cassette_key(canonical, params_raw)
+        with self._cassette_state.write_lock:
+            query_index = self._cassette_state.queries_run
+            self._cassette_state.queries_run += 1
 
         if self._mode == "none":
-            self._pending = self._load_from_queue(key, operation, canonical)
+            self._pending = self._load_from_queue(key, operation, canonical, query_index)
             self._fetch_offset = 0
 
         elif self._mode == "once":
             if self._cassette_state.once_replay:
                 # Cassette had interactions when this test started — replay
-                self._pending = self._load_from_queue(key, operation, canonical)
+                self._pending = self._load_from_queue(key, operation, canonical, query_index)
             else:
                 # No cassette (or empty dir) when this test started — record
                 # every query, using the real cursor
@@ -431,7 +430,7 @@ class ReplayCursor:
                 # queue) already consumed every recording of it.
                 return recorded
             # No matching interaction — raise the same error _load_from_queue would.
-            self._raise_cassette_miss(operation, canonical)
+            self._raise_cassette_miss(operation, canonical, self._cassette_state.queries_run)
         if self._real_cursor is None:
             raise RuntimeError(
                 "ReplayCursor has no real cursor — cannot record adbc_execute_schema()."
