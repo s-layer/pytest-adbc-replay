@@ -21,6 +21,7 @@ from pytest_adbc_replay._cassette_io import (
 from pytest_adbc_replay._connection import ReplayConnection
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_connection
 
 
 def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
@@ -41,7 +42,7 @@ class TestAdBCClone:
         cassette = tmp_path / "cassette"
         table = pa.table({"id": [1], "name": ["test"]})
         _populate_cassette(cassette, "SELECT 1", table)
-        return ReplayConnection(
+        return make_connection(
             driver_module_name="adbc_driver_test",
             db_kwargs={},
             mode=mode,
@@ -53,12 +54,6 @@ class TestAdBCClone:
         source = self._make_connection(tmp_path)
         clone = source.adbc_clone()
         assert isinstance(clone, ReplayConnection)
-
-    def test_clone_shares_cassette_path(self, tmp_path: Path) -> None:
-        """CLONE-02: Clone's _cassette_path is the same object as source's."""
-        source = self._make_connection(tmp_path)
-        clone = source.adbc_clone()
-        assert clone._cassette_path is source._cassette_path
 
     def test_clone_replay_mode_no_real_conn(self, tmp_path: Path) -> None:
         """CLONE-03: Clone in replay mode has _real_conn = None."""
@@ -96,7 +91,7 @@ class TestAdBCClone:
             write_sql_file(normalise_sql("SELECT 1"), sql_path)
             write_arrow_table(pa.table({"v": [value]}), arrow_path)
             write_params_json(None, params_path)
-        source = ReplayConnection(
+        source = make_connection(
             driver_module_name="adbc_driver_test",
             db_kwargs={},
             mode="none",
@@ -113,15 +108,16 @@ class TestAdBCClone:
         with pytest.raises(CassetteMissError):
             source.cursor().execute("SELECT 1")
 
-    def test_clone_of_clone(self, tmp_path: Path) -> None:
-        """CLONE-07: Clone-of-clone works and shares cassette path and cassette state."""
+    def test_clone_of_clone_replays_the_source_cassette(self, tmp_path: Path) -> None:
+        """A clone of a clone replays from, and consumes, the source's cassette."""
         source = self._make_connection(tmp_path, mode="none")
-        clone = source.adbc_clone()
-        grandchild = clone.adbc_clone()
+        grandchild = source.adbc_clone().adbc_clone()
 
-        assert isinstance(grandchild, ReplayConnection)
-        assert grandchild._cassette_path is source._cassette_path
-        assert grandchild._cassette_state is source._cassette_state
+        cursor = grandchild.cursor()
+        cursor.execute("SELECT 1")
+        assert cursor.fetchall() == [(1, "test")]
+        with pytest.raises(CassetteMissError):
+            source.cursor().execute("SELECT 1")
 
     def test_close_isolation(self, tmp_path: Path) -> None:
         """CLONE-08: Closing a clone does not affect source or cassette directory."""
@@ -138,7 +134,7 @@ class TestAdBCClone:
 
         clone_mock.close.assert_called_once()
         source_mock.close.assert_not_called()
-        assert source._cassette_path.exists()
+        assert source._config.cassette_path.exists()
 
 
 class TestSharedWipeState:
@@ -153,20 +149,13 @@ class TestSharedWipeState:
         assert cassette.exists()
 
         # Create source in 'all' mode with a mock real connection
-        source = ReplayConnection(
-            driver_module_name="adbc_driver_test",
-            db_kwargs={},
-            mode="none",  # avoid real driver import
-            cassette_path=cassette,
-        )
-        source._mode = "all"  # set mode after init to avoid driver import
-
-        # Create mock real cursor for source
         mock_real_conn_source = MagicMock()
         mock_real_cursor_source = MagicMock()
         mock_real_cursor_source.fetch_arrow_table.return_value = pa.table({"x": [1]})
         mock_real_conn_source.cursor.return_value = mock_real_cursor_source
-        source._real_conn = mock_real_conn_source
+        source = make_connection(
+            mode="all", cassette_path=cassette, connect_fn=lambda: mock_real_conn_source
+        )
 
         # Create clone
         clone = source.adbc_clone()

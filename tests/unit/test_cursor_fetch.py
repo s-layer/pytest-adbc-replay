@@ -15,11 +15,13 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_cursor
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_adbc_replay._cursor import ReplayCursor
 
 
 def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
@@ -36,7 +38,7 @@ def _executed_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -> 
     """Build a cursor with a populated cassette and call execute() to load _pending."""
     cassette = tmp_path / "test"
     _populate_cassette(cassette, sql, table)
-    cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+    cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
     cursor.execute(sql)
     return cursor
 
@@ -45,7 +47,7 @@ def _unexecuted_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -
     """Build a populated cursor that has NOT been executed yet."""
     cassette = tmp_path / "test"
     _populate_cassette(cassette, sql, table)
-    return ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+    return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
 
 class _CapsuleShim:
@@ -168,7 +170,7 @@ class TestFetchArrow:
         write_arrow_table(table, arrow_path)
         write_params_json(None, params_path)
 
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         cursor.execute("SELECT 1")
         cursor.fetch_arrow()  # consumes first result
         cursor.execute("SELECT 1")  # fresh execute resets consumption state

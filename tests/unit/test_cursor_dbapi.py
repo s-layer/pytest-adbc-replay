@@ -15,12 +15,14 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._connection import ReplayConnection
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_connection, make_cursor
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_adbc_replay._connection import ReplayConnection
+    from pytest_adbc_replay._cursor import ReplayCursor
 
 
 def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
@@ -37,7 +39,7 @@ def _executed_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -> 
     """Build a cursor with a populated cassette and call execute() to load _pending."""
     cassette = tmp_path / "test"
     _populate_cassette(cassette, sql, table)
-    cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+    cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
     cursor.execute(sql)
     return cursor
 
@@ -46,7 +48,7 @@ def _unexecuted_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -
     """Build a populated cursor that has NOT been executed yet."""
     cassette = tmp_path / "test"
     _populate_cassette(cassette, sql, table)
-    return ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+    return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +128,7 @@ class TestRownumber:
 
 def _replay_connection(tmp_path: Path) -> ReplayConnection:
     """Build a replay-mode ReplayConnection (no real driver imported)."""
-    return ReplayConnection(
+    return make_connection(
         driver_module_name="adbc_driver_sqlite",
         db_kwargs={},
         mode="none",
@@ -141,7 +143,7 @@ class TestConnection:
         assert cursor.connection is conn
 
     def test_direct_construction_connection_is_none(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         assert cursor.connection is None
 
     def test_clone_cursor_connection_is_clone(self, tmp_path: Path) -> None:
@@ -160,7 +162,7 @@ class TestConnection:
 def _record_cursor_with_mock(tmp_path: Path, mode: str = "once") -> tuple[ReplayCursor, MagicMock]:
     """Build a record-mode ReplayCursor backed by a MagicMock real cursor."""
     mock = MagicMock()
-    cursor = ReplayCursor(real_cursor=mock, mode=mode, cassette_path=tmp_path / "rec")
+    cursor = make_cursor(real_cursor=mock, mode=mode, cassette_path=tmp_path / "rec")
     return cursor, mock
 
 
@@ -171,7 +173,7 @@ def _record_cursor_with_mock(tmp_path: Path, mode: str = "once") -> tuple[Replay
 
 class TestNextset:
     def test_replay_raises_not_supported(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError, match="Cursor.nextset"):
             cursor.nextset()
 
@@ -189,7 +191,7 @@ class TestNextset:
 
 class TestCallproc:
     def test_replay_raises_not_supported(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError, match="Cursor.callproc"):
             cursor.callproc("some_proc", [])
 
@@ -207,11 +209,11 @@ class TestCallproc:
 
 class TestSizeHints:
     def test_setinputsizes_replay_noop_returns_none(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         assert cursor.setinputsizes([10, 20]) is None
 
     def test_setoutputsize_replay_noop_returns_none(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         assert cursor.setoutputsize(100) is None
         assert cursor.setoutputsize(100, 2) is None
 
@@ -236,7 +238,7 @@ class TestExecutescript:
         cassette = tmp_path / "cass"
         cassette.mkdir(parents=True, exist_ok=True)
         before = set(cassette.iterdir())
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         assert cursor.executescript("CREATE TABLE t (id INT); INSERT INTO t VALUES (1);") is None
         after = set(cassette.iterdir())
         assert before == after  # nothing written to the cassette dir
@@ -248,6 +250,6 @@ class TestExecutescript:
         mock.executescript.assert_called_once_with(script)
 
     def test_record_mode_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="once", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="once", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.executescript("CREATE TABLE t (id INT);")

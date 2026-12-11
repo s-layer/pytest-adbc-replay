@@ -11,7 +11,8 @@ import pyarrow as pa
 import pytest  # noqa: TC002
 
 from pytest_adbc_replay._cassette_io import interaction_file_paths
-from pytest_adbc_replay._cursor import ReplayCursor, _apply_config_scrubbing, apply_scrubbing
+from pytest_adbc_replay._cursor import _apply_config_scrubbing, apply_scrubbing
+from tests.unit.helpers import make_cursor
 
 # ---------------------------------------------------------------------------
 # Unit tests for _apply_config_scrubbing
@@ -159,7 +160,7 @@ class TestScrubKeysIntegration:
         result_table = pa.table({"n": [1]})
         mock_cursor = _make_mock_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -181,7 +182,7 @@ class TestScrubKeysIntegration:
         result_table = pa.table({"n": [1]})
         mock_cursor = _make_mock_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -201,7 +202,7 @@ class TestScrubKeysIntegration:
         result_table = pa.table({"n": [1]})
         mock_cursor = _make_mock_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -220,7 +221,7 @@ class TestScrubKeysIntegration:
         result_table = pa.table({"n": [1]})
         mock_cursor = _make_mock_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -245,7 +246,7 @@ class TestScrubKeysIntegration:
             calls.append((params, driver_name))
             return params
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -269,7 +270,7 @@ class TestScrubKeysIntegration:
             # Return a completely custom dict, ignoring config-scrubbed result
             return {"custom_key": "CUSTOM_REDACTED"}
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -289,7 +290,7 @@ class TestScrubKeysIntegration:
         result_table = pa.table({"n": [1]})
         mock_cursor = _make_mock_cursor(result_table)
 
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=mock_cursor,
             mode="once",
             cassette_path=cassette,
@@ -312,7 +313,7 @@ class TestScrubbedParamsReplay:
     def test_scrub_key_recording_replays(self, tmp_path: Path) -> None:
         cassette = tmp_path / "scrubbed"
         params = {"password": "secret123", "user": "alice"}
-        recorder = ReplayCursor(
+        recorder = make_cursor(
             real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
             mode="once",
             cassette_path=cassette,
@@ -320,7 +321,7 @@ class TestScrubbedParamsReplay:
         )
         recorder.execute("SELECT 1", params)
 
-        replayer = ReplayCursor(
+        replayer = make_cursor(
             real_cursor=None, mode="none", cassette_path=cassette, scrub_keys_global=["password"]
         )
         replayer.execute("SELECT 1", params)
@@ -332,7 +333,7 @@ class TestScrubbedParamsReplay:
         def scrub(params: Any, driver_name: str | None) -> Any:
             return {**params, "token": "XXX"}
 
-        recorder = ReplayCursor(
+        recorder = make_cursor(
             real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
             mode="once",
             cassette_path=cassette,
@@ -340,7 +341,7 @@ class TestScrubbedParamsReplay:
         )
         recorder.execute("SELECT 1", {"token": "abc"})
 
-        replayer = ReplayCursor(
+        replayer = make_cursor(
             real_cursor=None, mode="none", cassette_path=cassette, scrubber=scrub
         )
         replayer.execute("SELECT 1", {"token": "abc"})
@@ -349,7 +350,7 @@ class TestScrubbedParamsReplay:
     def test_new_episodes_does_not_rerecord_a_scrubbed_query(self, tmp_path: Path) -> None:
         cassette = tmp_path / "new_episodes"
         params = {"password": "secret123"}
-        recorder = ReplayCursor(
+        recorder = make_cursor(
             real_cursor=_make_mock_cursor(pa.table({"n": [1]})),
             mode="once",
             cassette_path=cassette,
@@ -358,7 +359,7 @@ class TestScrubbedParamsReplay:
         recorder.execute("SELECT 1", params)
 
         real = _make_mock_cursor(pa.table({"n": [2]}))
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=real,
             mode="new_episodes",
             cassette_path=cassette,

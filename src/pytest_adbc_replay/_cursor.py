@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import shutil
 from collections import defaultdict, deque
-from pathlib import Path  # noqa: TC003
 from typing import TYPE_CHECKING, Any, NoReturn
 
 import pyarrow as pa
@@ -27,10 +26,11 @@ from pytest_adbc_replay._params import build_registry, cassette_key, serialise_p
 from pytest_adbc_replay._result_scrubbing import result_keys_for_driver, scrub_result_table
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
     from types import TracebackType
 
+    from pytest_adbc_replay._cassette_config import CassetteConfig
     from pytest_adbc_replay._connection import ReplayConnection
-    from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
 
@@ -41,8 +41,8 @@ if TYPE_CHECKING:
 
 def _apply_config_scrubbing(
     params_raw: Any,
-    global_keys: list[str],
-    per_driver_keys: dict[str, list[str]],
+    global_keys: Sequence[str],
+    per_driver_keys: Mapping[str, Sequence[str]],
     driver_name: str | None,
 ) -> Any:
     """
@@ -74,8 +74,8 @@ def _apply_config_scrubbing(
 
 def apply_scrubbing(
     params_raw: Any,
-    global_keys: list[str],
-    per_driver_keys: dict[str, list[str]],
+    global_keys: Sequence[str],
+    per_driver_keys: Mapping[str, Sequence[str]],
     driver_name: str | None,
     scrubber: Scrubber | None,
 ) -> Any:
@@ -118,33 +118,19 @@ class ReplayCursor:
     def __init__(
         self,
         real_cursor: Any,  # adbc_driver_manager.dbapi.Cursor or None
-        mode: str,
-        cassette_path: Path,
-        dialect: str | None = None,
-        param_serialisers: SerialiserRegistry | None = None,
-        scrub_keys_global: list[str] | None = None,
-        scrub_keys_per_driver: dict[str, list[str]] | None = None,
-        driver_name: str | None = None,
-        scrubber: Scrubber | None = None,
-        scrub_result_keys_global: list[str] | None = None,
-        scrub_result_keys_per_driver: dict[str, list[str]] | None = None,
+        config: CassetteConfig,
+        *,
         cassette_state: CassetteState | None = None,
         connection: ReplayConnection | None = None,
     ) -> None:
         self._real_cursor = real_cursor
         self._connection = connection
-        self._mode = mode
-        self._cassette_path = cassette_path
-        self._dialect = dialect
-        self._registry = build_registry(param_serialisers)
-        self._scrub_keys_global: list[str] = scrub_keys_global or []
-        self._scrub_keys_per_driver: dict[str, list[str]] = scrub_keys_per_driver or {}
-        self._driver_name = driver_name
-        self._scrubber = scrubber
+        self._config = config
+        self._registry = build_registry(config.param_serialisers)
         self._scrub_result_keys = result_keys_for_driver(
-            scrub_result_keys_global or [],
-            scrub_result_keys_per_driver or {},
-            driver_name,
+            config.scrub_result_keys_global,
+            config.scrub_result_keys_per_driver,
+            config.driver_name,
         )
         # Pending result from execute(); replaced per call
         self._pending: pa.Table = pa.table({})
@@ -183,27 +169,31 @@ class ReplayCursor:
         # 'all' mode: wipe the cassette directory on first execute() (not at fixture init)
         state = self._cassette_state
         with state.write_lock:
-            if self._mode == "all" and not state.wiped:
-                if self._cassette_path.exists():
-                    shutil.rmtree(self._cassette_path)
+            if self._config.mode == "all" and not state.wiped:
+                if self._config.cassette_path.exists():
+                    shutil.rmtree(self._config.cassette_path)
                 state.wiped = True
                 return  # Don't load from a directory we just deleted
             # 'once' mode: decide record vs replay on the test's first execute(),
             # from the cassette as it was before this test wrote to it. Re-deciding
             # later would see this test's own recordings and flip to replay.
-            if self._mode == "once" and state.once_replay is None:
-                state.once_replay = cassette_has_interactions(self._cassette_path)
+            if self._config.mode == "once" and state.once_replay is None:
+                state.once_replay = cassette_has_interactions(self._config.cassette_path)
             # A cursor that only records never reads its replay queue, so skip
             # re-reading every interaction recorded so far ('all', or a recording
             # 'once' test).
-            if self._mode == "all" or (self._mode == "once" and not state.once_replay):
+            if self._config.mode == "all" or (
+                self._config.mode == "once" and not state.once_replay
+            ):
                 return
             # Load the cassette into the test's shared replay queue (for
             # none/once/new_episodes) once, under the lock so a concurrent
             # recording is never read half-written.
             if state.replay_queue is None:
                 state.replay_queue = defaultdict(deque)
-                for canonical_sql, table, params_raw in load_all_interactions(self._cassette_path):
+                for canonical_sql, table, params_raw in load_all_interactions(
+                    self._config.cassette_path
+                ):
                     key = cassette_key(canonical_sql, params_raw)
                     state.replay_queue[key].append(table)
                     state.recorded_schemas.setdefault(key, table.schema)
@@ -213,10 +203,10 @@ class ReplayCursor:
         """Serialise and scrub ``execute()`` params into the form the cassette stores."""
         return apply_scrubbing(
             serialise_params(params, self._registry),
-            self._scrub_keys_global,
-            self._scrub_keys_per_driver,
-            self._driver_name,
-            self._scrubber,
+            self._config.scrub_keys_global,
+            self._config.scrub_keys_per_driver,
+            self._config.driver_name,
+            self._config.scrubber,
         )
 
     def _record_interaction(
@@ -237,9 +227,11 @@ class ReplayCursor:
             # Index from the cassette on disk, not a per-cursor counter: another
             # cursor or connection on this cassette may have recorded since this
             # cursor last wrote, and must not be overwritten.
-            index = count_interactions(self._cassette_path)
-            self._cassette_path.mkdir(parents=True, exist_ok=True)
-            sql_path, arrow_path, params_path = interaction_file_paths(self._cassette_path, index)
+            index = count_interactions(self._config.cassette_path)
+            self._config.cassette_path.mkdir(parents=True, exist_ok=True)
+            sql_path, arrow_path, params_path = interaction_file_paths(
+                self._config.cassette_path, index
+            )
             write_sql_file(canonical_sql, sql_path)
             write_arrow_table(table, arrow_path)
             write_params_json(params_raw, params_path)
@@ -254,23 +246,23 @@ class ReplayCursor:
         raw/normalised SQL and the cassette path — never recorded row data or
         param values (T-03-01).
         """
-        if not self._cassette_path.exists():
+        if not self._config.cassette_path.exists():
             raise CassetteMissError.directory_missing(
                 raw_sql=raw_sql,
                 normalised_sql=canonical_sql,
-                cassette_path=self._cassette_path,
+                cassette_path=self._config.cassette_path,
             )
-        if not cassette_has_interactions(self._cassette_path):
+        if not cassette_has_interactions(self._config.cassette_path):
             raise CassetteMissError(
                 f"Cassette directory is empty — run with --adbc-record=once to record.\n"
-                f"  Cassette path: {self._cassette_path}\n"
+                f"  Cassette path: {self._config.cassette_path}\n"
                 f"  SQL: {raw_sql!r}"
             )
         raise CassetteMissError.interaction_missing(
             interaction_index=query_index,
             raw_sql=raw_sql,
             normalised_sql=canonical_sql,
-            cassette_path=self._cassette_path,
+            cassette_path=self._config.cassette_path,
         )
 
     def _load_from_queue(
@@ -304,18 +296,18 @@ class ReplayCursor:
         self._arrow_consumed = False
         self._result_consumed = False
         self._ensure_initialised()
-        canonical = normalise_sql(operation, self._dialect)
+        canonical = normalise_sql(operation, self._config.dialect)
         params_raw = self._cassette_params(parameters)
         key = cassette_key(canonical, params_raw)
         with self._cassette_state.write_lock:
             query_index = self._cassette_state.queries_run
             self._cassette_state.queries_run += 1
 
-        if self._mode == "none":
+        if self._config.mode == "none":
             self._pending = self._load_from_queue(key, operation, canonical, query_index)
             self._fetch_offset = 0
 
-        elif self._mode == "once":
+        elif self._config.mode == "once":
             if self._cassette_state.once_replay:
                 # Cassette had interactions when this test started — replay
                 self._pending = self._load_from_queue(key, operation, canonical, query_index)
@@ -331,7 +323,7 @@ class ReplayCursor:
                 self._pending = self._record_interaction(canonical, params_raw, table)
             self._fetch_offset = 0
 
-        elif self._mode == "new_episodes":
+        elif self._config.mode == "new_episodes":
             with self._cassette_state.write_lock:
                 queue = self._replay_queue.get(key)
                 replayed = queue.popleft() if queue else None
@@ -349,7 +341,7 @@ class ReplayCursor:
                 self._pending = self._record_interaction(canonical, params_raw, new_table)
             self._fetch_offset = 0
 
-        elif self._mode == "all":
+        elif self._config.mode == "all":
             # 'all' mode: cassette dir was wiped in _ensure_initialised on first call
             if self._real_cursor is None:
                 raise RuntimeError("ReplayCursor has no real cursor — cannot record in 'all' mode.")
@@ -381,7 +373,7 @@ class ReplayCursor:
         script's effects are already captured in the cassette and there is no live
         connection to run against. Writes nothing to the cassette (DBAPI-07).
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             return  # replay: silent no-op
         if self._real_cursor is None:
             raise RuntimeError("ReplayCursor has no real cursor — cannot record executescript().")
@@ -412,9 +404,9 @@ class ReplayCursor:
         Raises CassetteMissError only when the query was never recorded. Record:
         delegate to the real cursor.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             self._ensure_initialised()
-            canonical = normalise_sql(operation, self._dialect)
+            canonical = normalise_sql(operation, self._config.dialect)
             key = cassette_key(canonical, self._cassette_params(parameters))
             with self._cassette_state.write_lock:
                 queue = self._replay_queue.get(key)
@@ -445,7 +437,7 @@ class ReplayCursor:
         Replay: safe no-op returning None (nothing is running). Record: delegate
         to the real cursor's adbc_cancel.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             return  # replay: nothing is running
         if self._real_cursor is None:
             raise RuntimeError("ReplayCursor has no real cursor — cannot record adbc_cancel().")
@@ -459,7 +451,7 @@ class ReplayCursor:
         always a valid return (D-04 LOCKED; no schema derivation). Record:
         delegate to the real cursor's adbc_prepare and return its result.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             return None  # replay: preparation is implicit; None is always valid
         if self._real_cursor is None:
             raise RuntimeError("ReplayCursor has no real cursor — cannot record adbc_prepare().")
@@ -482,7 +474,7 @@ class ReplayCursor:
         which a cassette cannot reconstruct. Record: delegate to the real cursor
         and return the real row count.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             raise NotSupportedError(
                 "adbc_ingest() is not supported in replay — it writes data to a live "
                 "database, which a cassette cannot reconstruct."
@@ -508,7 +500,7 @@ class ReplayCursor:
         results that a cassette cannot reconstruct. Record: delegate to the real
         cursor.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             raise NotSupportedError(
                 "adbc_execute_partitions() is not supported in replay — partitions stream "
                 "live distributed results that a cassette cannot reconstruct."
@@ -527,7 +519,7 @@ class ReplayCursor:
         read; a cassette cannot reconstruct it. Record: delegate to the real
         cursor.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             raise NotSupportedError(
                 "adbc_read_partition() is not supported in replay — there is no live "
                 "partition stream to read; a cassette cannot reconstruct it."
@@ -768,7 +760,7 @@ class ReplayCursor:
         Phase 4 PARITY-01 introspection test (D-06). Record: return the real
         cursor's adbc_statement.
         """
-        if self._mode == "none":
+        if self._config.mode == "none":
             raise NotSupportedError(
                 "adbc_statement is not available in replay — there is no live statement to expose."
             )

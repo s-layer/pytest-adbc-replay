@@ -473,8 +473,8 @@ class TestAdbcConnectFixture:
             def test_cassette_path_has_driver(adbc_connect):
                 conn = adbc_connect("adbc_driver_sqlite.dbapi")
                 # The cassette path should include the driver module name
-                assert "adbc_driver_sqlite.dbapi" in str(conn._cassette_path), (
-                    f"Expected driver in cassette path, got: {conn._cassette_path}"
+                assert "adbc_driver_sqlite.dbapi" in str(conn._config.cassette_path), (
+                    f"Expected driver in cassette path, got: {conn._config.cassette_path}"
                 )
             """
         )
@@ -496,7 +496,7 @@ class TestDifferentiatorKeysAutoPatch:
                 # Pass driver='mysql' as a db_kwarg -- simulates Foundry usage.
                 # The differentiator feature extracts it for cassette path.
                 conn = adbc_connect("adbc_driver_sqlite.dbapi", driver="mysql")
-                path_str = str(conn._cassette_path)
+                path_str = str(conn._config.cassette_path)
                 # The path should contain /mysql after driver module name
                 assert "/mysql" in path_str, (
                     f"Expected '/mysql' in cassette path, got: {path_str}"
@@ -522,7 +522,7 @@ class TestDifferentiatorKeysAutoPatch:
             def test_no_differentiator(adbc_connect):
                 # Normal PyPI driver usage -- no driver= kwarg
                 conn = adbc_connect("adbc_driver_sqlite.dbapi")
-                path_str = str(conn._cassette_path)
+                path_str = str(conn._config.cassette_path)
                 # The cassette path should end with the driver module name, no extra segments
                 assert path_str.endswith("adbc_driver_sqlite.dbapi"), (
                     f"Expected path ending with driver module name, got: {path_str}"

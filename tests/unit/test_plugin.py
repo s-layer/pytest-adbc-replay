@@ -154,7 +154,7 @@ class TestCassettePathResolution:
                     request=request,
                 )
                 # cassette_path should include the test name
-                assert "test_cassette_path_from_node_id" in str(conn._cassette_path)
+                assert "test_cassette_path_from_node_id" in str(conn._config.cassette_path)
         """
         )
         result = pytester.runpytest("-v")
@@ -172,7 +172,7 @@ class TestCassettePathResolution:
                     "adbc_driver_nonexistent",
                     request=request,
                 )
-                assert "custom_name" in str(conn._cassette_path)
+                assert "custom_name" in str(conn._config.cassette_path)
         """
         )
         result = pytester.runpytest("-v")
@@ -540,8 +540,8 @@ class TestPerDriverDialect:
             @pytest.mark.adbc_cassette("test_dialect_applied")
             def test_dialect_applied(adbc_replay, request):
                 conn = adbc_replay.wrap("adbc_driver_sqlite.dbapi", request=request)
-                assert conn._dialect == "sqlite", (
-                    f"Expected sqlite, got {conn._dialect!r}"
+                assert conn._config.dialect == "sqlite", (
+                    f"Expected sqlite, got {conn._config.dialect!r}"
                 )
         """
         )
@@ -558,8 +558,8 @@ class TestPerDriverDialect:
             @pytest.mark.adbc_cassette("test_global_fallback")
             def test_global_fallback(adbc_replay, request):
                 conn = adbc_replay.wrap("adbc_driver_sqlite.dbapi", request=request)
-                assert conn._dialect == "snowflake", (
-                    f"Expected snowflake (global fallback), got {conn._dialect!r}"
+                assert conn._config.dialect == "snowflake", (
+                    f"Expected snowflake (global fallback), got {conn._config.dialect!r}"
                 )
         """
         )
@@ -580,8 +580,8 @@ class TestPerDriverDialect:
                     request=request,
                     dialect="bigquery",
                 )
-                assert conn._dialect == "bigquery", (
-                    f"Expected bigquery (explicit arg), got {conn._dialect!r}"
+                assert conn._config.dialect == "bigquery", (
+                    f"Expected bigquery (explicit arg), got {conn._config.dialect!r}"
                 )
         """
         )

@@ -21,13 +21,14 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._connection import ReplayConnection
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_connection, make_cursor
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_adbc_replay._connection import ReplayConnection
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +51,7 @@ def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
 
 def _replay_connection(tmp_path: Path) -> ReplayConnection:
     """Build a replay-mode ReplayConnection (no real driver imported)."""
-    return ReplayConnection(
+    return make_connection(
         driver_module_name="adbc_driver_sqlite",
         db_kwargs={},
         mode="none",
@@ -186,7 +187,7 @@ class TestSurfaceParity:
 
     def test_every_member_resolves_on_replay_cursor(self, tmp_path: Path) -> None:
         """Fast guard: every expected member resolves on ReplayCursor (no AttributeError)."""
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         for name in EXPECTED_SURFACE:
             assert hasattr(type(cursor), name), f"{name} is missing from ReplayCursor"
 
@@ -200,7 +201,7 @@ class TestSurfaceParity:
         checks read access, so this asserts write semantics for read/write
         properties explicitly.
         """
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         cursor.arraysize = 100
         assert cursor.arraysize == 100
         # And the new value is honored by fetchmany() default-size logic.

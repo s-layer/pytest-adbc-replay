@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path  # noqa: TC003
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pyarrow as pa
@@ -16,11 +18,13 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._connection import ReplayConnection
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
 from pytest_adbc_replay._session import ReplaySession
+from tests.unit.helpers import make_connection, make_cursor
+
+if TYPE_CHECKING:
+    from pytest_adbc_replay._connection import ReplayConnection
 
 
 def _make_table(values: list[int]) -> pa.Table:
@@ -52,13 +56,13 @@ def _make_recording_connection(cassette: Path, mode: str) -> ReplayConnection:
     Each real cursor returns a one-row table holding the SQL it executed, so a test
     can tell from the recorded result which query produced it.
     """
-    conn = ReplayConnection(
+    conn = make_connection(
         driver_module_name="adbc_driver_test",
         db_kwargs={},
         mode="none",  # avoid a real driver import
         cassette_path=cassette,
     )
-    conn._mode = mode
+    conn._config = dataclasses.replace(conn._config, mode=mode)
 
     def _make_real_cursor() -> MagicMock:
         real = MagicMock()
@@ -89,7 +93,7 @@ class TestModeNone:
         canonical = normalise_sql("SELECT * FROM users")
         _populate_cassette(cassette, [(canonical, [1, 2, 3])])
 
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT * FROM users")
         result = c.fetch_arrow_table()
         assert result.column("value").to_pylist() == [1, 2, 3]
@@ -100,7 +104,7 @@ class TestModeNone:
         canonical = normalise_sql("SELECT * FROM users")
         _populate_cassette(cassette, [(canonical, [42])])
 
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         # Execute with different casing — should match cassette via normalisation
         c.execute("select  *  from  USERS")
         result = c.fetch_arrow_table()
@@ -109,14 +113,14 @@ class TestModeNone:
     def test_missing_cassette_raises_error(self, tmp_path: Path) -> None:
         """CassetteMissError raised when cassette directory does not exist (PROXY-06)."""
         cassette = tmp_path / "nonexistent"
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         with pytest.raises(CassetteMissError):
             c.execute("SELECT 1")
 
     def test_missing_cassette_error_message(self, tmp_path: Path) -> None:
         """CassetteMissError message mentions 'record' or 'does not exist'."""
         cassette = tmp_path / "nonexistent"
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         with pytest.raises(CassetteMissError) as exc_info:
             c.execute("SELECT 1")
         msg = str(exc_info.value).lower()
@@ -126,7 +130,7 @@ class TestModeNone:
         """CassetteMissError with 'empty' message when cassette dir exists but is empty."""
         cassette = tmp_path / "empty"
         cassette.mkdir()
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         with pytest.raises(CassetteMissError) as exc_info:
             c.execute("SELECT 1")
         assert "empty" in str(exc_info.value).lower()
@@ -138,14 +142,14 @@ class TestModeNone:
         _populate_cassette(cassette, [(canonical, [99])])
 
         mock_real = _make_mock_cursor(_make_table([999]))
-        c = ReplayCursor(real_cursor=mock_real, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="none", cassette_path=cassette)
         c.execute("SELECT 1")
         mock_real.execute.assert_not_called()
 
     def test_no_execute_no_side_effects(self, tmp_path: Path) -> None:
         """Test never calling execute() passes silently — no cassette touched."""
         cassette = tmp_path / "untouched"
-        _c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        _c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         # Never call execute() — cassette_path should not be created
         assert not cassette.exists()
 
@@ -159,7 +163,7 @@ class TestModeOnce:
         result_table = _make_table([10, 20])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
         # Cassette should now exist
@@ -174,7 +178,7 @@ class TestModeOnce:
         _populate_cassette(cassette, [(canonical, [55])])
 
         mock_real = _make_mock_cursor(_make_table([999]))
-        c = ReplayCursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
         result = c.fetch_arrow_table()
@@ -188,7 +192,7 @@ class TestModeOnce:
         result_table = _make_table([7])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT 1")
         mock_real.execute.assert_called_once()
 
@@ -198,7 +202,7 @@ class TestModeOnce:
         result_table = _make_table([10, 20])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
         result = c.fetch_arrow_table()
         assert result.column("value").to_pylist() == [10, 20]
@@ -225,7 +229,7 @@ class TestModeOnce:
         assert _recorded_sql(cassette) == ["SELECT a FROM t", "SELECT b FROM t", "SELECT a FROM t"]
 
         # The recording replays in full.
-        replay = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        replay = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         for sql in ("SELECT a FROM t", "SELECT b FROM t", "SELECT a FROM t"):
             replay.execute(sql)
             assert replay.fetch_arrow_table().column("sql").to_pylist() == [sql]
@@ -322,7 +326,7 @@ class TestModeNewEpisodes:
         _populate_cassette(cassette, [(canonical, [100])])
 
         mock_real = _make_mock_cursor(_make_table([999]))
-        c = ReplayCursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
         result = c.fetch_arrow_table()
@@ -336,7 +340,7 @@ class TestModeNewEpisodes:
         result_table = _make_table([200])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         c.execute("SELECT id FROM t")
         mock_real.execute.assert_called_once()
 
@@ -352,7 +356,7 @@ class TestModeNewEpisodes:
         new_result = _make_table([99])
         mock_real = _make_mock_cursor(new_result)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         # Existing interaction — replayed
         c.execute("SELECT a FROM t")
         r1 = c.fetch_arrow_table()
@@ -378,7 +382,7 @@ class TestModeAll:
         result_table = _make_table([99])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT 1")
 
         # The original cassette was wiped; new cassette was recorded
@@ -391,7 +395,7 @@ class TestModeAll:
         result_table = _make_table([77])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT 1")
         mock_real.execute.assert_called_once()
 
@@ -402,7 +406,7 @@ class TestModeAll:
         _populate_cassette(cassette, [(canonical, [42])])
 
         mock_real = _make_mock_cursor(_make_table([0]))
-        _c = ReplayCursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
+        _c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         # Never call execute() — cassette should still exist
         assert cassette.exists()
         assert cassette_has_interactions(cassette)
@@ -413,7 +417,7 @@ class TestModeAll:
         result_table = _make_table([5, 6, 7])
         mock_real = _make_mock_cursor(result_table)
 
-        c = ReplayCursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
+        c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
         assert cassette.exists()
@@ -455,7 +459,7 @@ class TestOrderedQueueReplay:
             ],
         )
 
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT * FROM t")
         result1 = c.fetch_arrow_table()
 
@@ -471,7 +475,7 @@ class TestOrderedQueueReplay:
         canonical = normalise_sql("SELECT * FROM t")
         _populate_cassette(cassette, [(canonical, [1]), (canonical, [2])])
 
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT * FROM t")  # 1st — OK
         c.execute("SELECT * FROM t")  # 2nd — OK
         with pytest.raises(CassetteMissError):
@@ -490,7 +494,7 @@ class TestOrderedQueueReplay:
             ],
         )
 
-        c = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT a FROM t")
         ra = c.fetch_arrow_table()
 

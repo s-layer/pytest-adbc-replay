@@ -14,10 +14,10 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._connection import ReplayConnection
 from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_connection, make_cursor
 
 
 def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
@@ -38,7 +38,7 @@ class TestReplayCursorProtocol:
         cassette = tmp_path / "test"
         table = pa.table({"id": [1], "name": ["test"]})
         _populate_cassette(cassette, "SELECT 1", table)
-        return ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
     def test_execute_does_not_raise(self, tmp_path: Path) -> None:
         """execute() in replay mode does not raise AttributeError."""
@@ -116,7 +116,7 @@ class TestReplayCursorProtocol:
         cassette = tmp_path / "test"
         table = pa.table({"id": [1]})
         _populate_cassette(cassette, "SELECT 1", table)
-        with ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette) as cursor:
+        with make_cursor(real_cursor=None, mode="none", cassette_path=cassette) as cursor:
             cursor.execute("SELECT 1")
             _ = cursor.fetchall()
         # After __exit__, cursor is closed — verify no error raised
@@ -124,7 +124,7 @@ class TestReplayCursorProtocol:
     def test_all_methods_exist_without_attribute_error(self, tmp_path: Path) -> None:
         """PROXY-05: all required methods exist (no AttributeError for any)."""
         cassette = tmp_path / "test"
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         required_methods = [
             "execute",
             "fetch_arrow_table",
@@ -154,7 +154,7 @@ class TestReplayConnectionDriverGuard:
         cassette = tmp_path / "test"
         # 'adbc_driver_completely_nonexistent' does not exist.
         # If it were imported, ModuleNotFoundError would be raised here.
-        conn = ReplayConnection(
+        conn = make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -168,7 +168,7 @@ class TestReplayConnectionDriverGuard:
     def test_cursor_returns_replay_cursor(self, tmp_path: Path) -> None:
         """PROXY-01: ReplayConnection.cursor() returns ReplayCursor."""
         cassette = tmp_path / "test"
-        conn = ReplayConnection(
+        conn = make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -183,7 +183,7 @@ class TestReplayConnectionDriverGuard:
         cassette = tmp_path / "test"
         table = pa.table({"id": [1]})
         _populate_cassette(cassette, "SELECT 1", table)
-        with ReplayConnection(
+        with make_connection(
             driver_module_name="adbc_driver_completely_nonexistent",
             db_kwargs={},
             mode="none",
@@ -246,7 +246,7 @@ class TestCassetteMissError:
     def test_raised_on_missing_cassette(self, tmp_path: Path) -> None:
         """PROXY-06: CassetteMissError raised on missing cassette in none mode."""
         cassette = tmp_path / "nonexistent"
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         with pytest.raises(CassetteMissError):
             cursor.execute("SELECT 1")
 
@@ -259,7 +259,7 @@ class TestCassetteMissError:
             write_sql_file(normalise_sql(sql), sql_path)
             write_arrow_table(pa.table({"n": [i]}), arrow_path)
             write_params_json(None, params_path)
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         cursor.execute("SELECT 1")
         with pytest.raises(CassetteMissError, match=r"^Interaction 1 not found"):
             cursor.execute("SELECT 3")

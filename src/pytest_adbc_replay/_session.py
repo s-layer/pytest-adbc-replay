@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from pytest_adbc_replay._cassette_config import CassetteConfig
 from pytest_adbc_replay._cassette_path import node_id_to_cassette_path
 from pytest_adbc_replay._cassette_state import CassetteState
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import pytest
 
     from pytest_adbc_replay._connection import ReplayConnection
@@ -87,6 +90,27 @@ class ReplaySession:
         """
         for key in [key for key in self._cassette_states if key[0] == nodeid]:
             del self._cassette_states[key]
+
+    def _cassette_config(
+        self,
+        driver_module_name: str,
+        cassette_path: Path,
+        dialect: str | None,
+        param_serialisers: SerialiserRegistry | None,
+    ) -> CassetteConfig:
+        """Return the config for one connection: this session's settings plus its own."""
+        return CassetteConfig(
+            mode=self.mode,
+            cassette_path=cassette_path,
+            driver_name=driver_module_name,
+            dialect=dialect,
+            param_serialisers=param_serialisers,
+            scrub_keys_global=self.scrub_keys_global,
+            scrub_keys_per_driver=self.scrub_keys_per_driver,
+            scrub_result_keys_global=self.scrub_result_keys_global,
+            scrub_result_keys_per_driver=self.scrub_result_keys_per_driver,
+            scrubber=self.scrubber,
+        )
 
     def _extract_differentiator_segments(
         self,
@@ -188,17 +212,10 @@ class ReplaySession:
         )
 
         return ReplayConnection(
-            driver_module_name=driver_module_name,
-            db_kwargs=db_kwargs or {},
-            mode=self.mode,
-            cassette_path=cassette_path,
-            dialect=resolved_dialect,
-            param_serialisers=resolved_serialisers,
-            scrub_keys_global=self.scrub_keys_global,
-            scrub_keys_per_driver=self.scrub_keys_per_driver,
-            scrub_result_keys_global=self.scrub_result_keys_global,
-            scrub_result_keys_per_driver=self.scrub_result_keys_per_driver,
-            scrubber=self.scrubber,
+            self._cassette_config(
+                driver_module_name, cassette_path, resolved_dialect, resolved_serialisers
+            ),
+            db_kwargs,
             cassette_state=self.cassette_state(
                 request.node.nodeid if request is not None else None, cassette_path
             ),
@@ -209,7 +226,7 @@ class ReplaySession:
         driver_module_name: str,
         item: pytest.Item,
         db_kwargs: dict[str, object] | None = None,
-        connect_fn: object | None = None,
+        connect_fn: Callable[..., Any] | None = None,
         conn_args: tuple[object, ...] = (),
         differentiator_args: dict[str, object] | None = None,
     ) -> ReplayConnection:
@@ -287,18 +304,11 @@ class ReplaySession:
             cassette_path = cassette_path.joinpath(*diff_segments)
 
         return ReplayConnection(
-            driver_module_name=driver_module_name,
-            db_kwargs=db_kwargs or {},
-            mode=self.mode,
-            cassette_path=cassette_path,
-            dialect=resolved_dialect,
-            param_serialisers=self.param_serialisers,
+            self._cassette_config(
+                driver_module_name, cassette_path, resolved_dialect, self.param_serialisers
+            ),
+            db_kwargs,
             connect_fn=connect_fn,
             conn_args=conn_args,
-            scrub_keys_global=self.scrub_keys_global,
-            scrub_keys_per_driver=self.scrub_keys_per_driver,
-            scrub_result_keys_global=self.scrub_result_keys_global,
-            scrub_result_keys_per_driver=self.scrub_result_keys_per_driver,
-            scrubber=self.scrubber,
             cassette_state=self.cassette_state(item.nodeid, cassette_path),
         )

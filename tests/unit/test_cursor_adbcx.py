@@ -15,13 +15,14 @@ from pytest_adbc_replay._cassette_io import (
     write_params_json,
     write_sql_file,
 )
-from pytest_adbc_replay._connection import ReplayConnection
-from pytest_adbc_replay._cursor import ReplayCursor
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
+from tests.unit.helpers import make_connection, make_cursor
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from pytest_adbc_replay._cursor import ReplayCursor
 
 
 def _populate_cassette(cassette: Path, sql: str, table: pa.Table, *, count: int = 1) -> None:
@@ -39,7 +40,7 @@ def _replay_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -> Re
     """Build a replay-mode cursor with a populated cassette (not yet executed)."""
     cassette = tmp_path / "test"
     _populate_cassette(cassette, sql, table)
-    return ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+    return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
 
 def _record_cursor_with_mock(tmp_path: Path, mode: str = "once") -> tuple[ReplayCursor, MagicMock]:
@@ -50,7 +51,7 @@ def _record_cursor_with_mock(tmp_path: Path, mode: str = "once") -> tuple[Replay
     delegate-to-real-cursor branch.
     """
     mock = MagicMock()
-    cursor = ReplayCursor(real_cursor=mock, mode=mode, cassette_path=tmp_path / "rec")
+    cursor = make_cursor(real_cursor=mock, mode=mode, cassette_path=tmp_path / "rec")
     return cursor, mock
 
 
@@ -81,7 +82,7 @@ class TestAdbcExecuteSchema:
         table = pa.table({"id": [10, 20]})
         cassette = tmp_path / "test"
         _populate_cassette(cassette, "SELECT 1", table, count=2)
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=cassette)
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         cursor.execute("SELECT 1")
         # Peek after execute() but before fetch — must not touch _pending/_fetch_offset.
         cursor.adbc_execute_schema("SELECT 1")
@@ -109,7 +110,7 @@ class TestAdbcExecuteSchema:
         table = pa.table({"id": [1, 2], "name": ["a", "b"]})
         cassette = tmp_path / "test"
         _populate_cassette(cassette, "SELECT 1", table)
-        conn = ReplayConnection(
+        conn = make_connection(
             driver_module_name="adbc_driver_test", db_kwargs={}, mode="none", cassette_path=cassette
         )
         conn.cursor().execute("SELECT 1")
@@ -128,7 +129,7 @@ class TestAdbcExecuteSchema:
             cursor.adbc_execute_schema("SELECT 999")
 
     def test_replay_directory_missing_raises_cassette_miss(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(
+        cursor = make_cursor(
             real_cursor=None, mode="none", cassette_path=tmp_path / "does_not_exist"
         )
         with pytest.raises(CassetteMissError):
@@ -147,7 +148,7 @@ class TestAdbcExecuteSchema:
         assert result is mock.adbc_execute_schema.return_value
 
     def test_record_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="once", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="once", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_execute_schema("SELECT 1")
 
@@ -159,7 +160,7 @@ class TestAdbcExecuteSchema:
 
 class TestAdbcCancel:
     def test_replay_noop_returns_none(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         assert cursor.adbc_cancel() is None
 
     def test_record_delegates(self, tmp_path: Path) -> None:
@@ -168,7 +169,7 @@ class TestAdbcCancel:
         mock.adbc_cancel.assert_called_once_with()
 
     def test_record_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_cancel()
 
@@ -191,7 +192,7 @@ class TestAdbcPrepare:
         assert result is mock.adbc_prepare.return_value
 
     def test_record_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_prepare("SELECT 1")
 
@@ -204,17 +205,17 @@ class TestAdbcPrepare:
 
 class TestAdbcNotSupported:
     def test_ingest_replay_raises_not_supported(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError, match="adbc_ingest"):
             cursor.adbc_ingest("t", pa.table({"x": [1]}))
 
     def test_execute_partitions_replay_raises_not_supported(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError, match="adbc_execute_partitions"):
             cursor.adbc_execute_partitions("SELECT 1")
 
     def test_read_partition_replay_raises_not_supported(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError, match="adbc_read_partition"):
             cursor.adbc_read_partition(b"x")
 
@@ -239,17 +240,17 @@ class TestAdbcNotSupported:
         mock.adbc_read_partition.assert_called_once_with(b"abc")
 
     def test_ingest_record_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_ingest("t", pa.table({"x": [1]}))
 
     def test_execute_partitions_record_without_real_cursor_raises(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_execute_partitions("SELECT 1")
 
     def test_read_partition_record_without_real_cursor_raises(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             cursor.adbc_read_partition(b"x")
 
@@ -261,7 +262,7 @@ class TestAdbcNotSupported:
 
 class TestAdbcStatement:
     def test_replay_access_raises_not_supported_not_attribute_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="none", cassette_path=tmp_path / "c")
         with pytest.raises(NotSupportedError):
             _ = cursor.adbc_statement
         # Explicitly assert it is NOT a bare AttributeError.
@@ -277,6 +278,6 @@ class TestAdbcStatement:
         assert cursor.adbc_statement is mock.adbc_statement
 
     def test_record_without_real_cursor_raises_runtime_error(self, tmp_path: Path) -> None:
-        cursor = ReplayCursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
+        cursor = make_cursor(real_cursor=None, mode="all", cassette_path=tmp_path / "c")
         with pytest.raises(RuntimeError):
             _ = cursor.adbc_statement
