@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from pytest_adbc_replay import NO_DEFAULT_SERIALISERS
-from pytest_adbc_replay._params import _NoDefaultSerialisers, build_registry
+from pytest_adbc_replay._params import _NoDefaultSerialisers, build_registry, serialise_params
 
 
 class TestNoDefaultSerialisers:
@@ -91,3 +91,20 @@ class TestBuildRegistry:
     def test_plain_empty_dict_returns_empty(self) -> None:
         result = build_registry({})
         assert result == {}
+
+
+class _Timestamp(datetime):
+    """A datetime subclass, like ``pandas.Timestamp``."""
+
+
+class TestHandlerLookup:
+    """serialise_params() picks the handler registered for the most specific type."""
+
+    def test_user_handler_for_a_subclass_of_a_builtin_type_wins(self) -> None:
+        registry = build_registry({_Timestamp: {"serialise": lambda v: "custom"}})
+        assert serialise_params([_Timestamp(2026, 1, 1)], registry) == ["custom"]
+
+    def test_builtin_datetime_handler_beats_the_date_handler(self) -> None:
+        registry = build_registry(None)
+        result = serialise_params([datetime(2026, 1, 1, 12)], registry)  # noqa: DTZ001
+        assert result == [{"__type__": "datetime", "value": "2026-01-01T12:00:00"}]
