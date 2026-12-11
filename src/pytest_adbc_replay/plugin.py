@@ -326,7 +326,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # Initialize the session state eagerly from config, for a connect() made outside
     # a cassette test. The autouse _adbc_auto_patch_session fixture replaces it with
     # the adbc_replay fixture's session, which includes param_serialisers/scrubber,
-    # before the first cassette test's own fixtures run.
+    # before the first cassette test's function-scoped fixtures run. A connection a
+    # higher-scoped fixture opens before then gets this config-only session.
     patch_session = _build_session_from_config(session.config)
     _auto_patch_state.session = patch_session
 
