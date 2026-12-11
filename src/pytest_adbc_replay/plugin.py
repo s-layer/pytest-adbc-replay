@@ -7,6 +7,7 @@ import functools
 import importlib
 import inspect
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -23,23 +24,30 @@ if TYPE_CHECKING:
 _RECORD_MODES = ("none", "once", "new_episodes", "all")
 
 # --- Auto-patch state -----------------------------------------------------------
-# Use a mutable container to hold state that changes after module load,
-# avoiding basedpyright's reportConstantRedefinition on uppercase module globals.
 
-_auto_patch_state: dict[str, Any] = {
-    # Currently-running test item; set in pytest_runtest_setup, cleared in teardown.
-    "current_item": None,
-    # Session-level ReplaySession instance, set by adbc_replay fixture.
-    "session_state": None,
-}
+
+@dataclass
+class _AutoPatchState:
+    """
+    State the patched ``connect()`` reads, set by hooks and fixtures.
+
+    Attributes:
+        current_item: The running test; set in pytest_runtest_setup, cleared in teardown.
+        session: The ReplaySession patched connections are made from. Built from config
+            at session start, then replaced by the adbc_replay fixture's session, which
+            also carries the serialisers and scrubber.
+    """
+
+    current_item: pytest.Item | None = None
+    session: ReplaySession | None = None
+
+
+_auto_patch_state = _AutoPatchState()
 
 _ITEM_LOCK = threading.Lock()
 
 # Open connections per test item (keyed by id(item)) for auto-close in teardown.
 _OPEN_CONNECTIONS: dict[int, list[Any]] = {}
-
-# Original connect() functions before monkeypatching, keyed by driver module name.
-_ORIGINAL_CONNECTS: dict[str, Any] = {}
 
 
 # --- Registration ---------------------------------------------------------------
@@ -302,7 +310,8 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     # Initialize the session state eagerly from config so it's available before
     # the adbc_replay fixture is first requested. The adbc_replay fixture will
     # overwrite this with an instance that includes param_serialisers/scrubber.
-    _auto_patch_state["session_state"] = _build_session_from_config(session.config)
+    patch_session = _build_session_from_config(session.config)
+    _auto_patch_state.session = patch_session
 
     for driver_name in driver_names:
         try:
@@ -312,7 +321,6 @@ def pytest_sessionstart(session: pytest.Session) -> None:
             continue
 
         original_connect = driver_mod.connect
-        _ORIGINAL_CONNECTS[driver_name] = original_connect
 
         def _make_patched(dn: str, orig: Any) -> Any:
             # Preserve the real connect()'s signature via __wrapped__ so callers
@@ -325,7 +333,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
             @functools.wraps(orig)
             def _patched_connect(*args: Any, **kwargs: Any) -> Any:
                 with _ITEM_LOCK:
-                    item = _auto_patch_state["current_item"]
+                    item = _auto_patch_state.current_item
 
                 if item is None:
                     # Called outside a test — pass through to real driver
@@ -336,8 +344,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
                     # No cassette marker — pass through to real driver
                     return orig(*args, **kwargs)
 
-                # Retrieve the session-scoped ReplaySession (always set above)
-                session_obj: ReplaySession = _auto_patch_state["session_state"]
+                session_obj = _auto_patch_state.session or patch_session
 
                 # Recover parameter names for any positionally-passed arguments
                 # (e.g. connect("mysql", ...)) so cassette differentiator keys that
@@ -377,7 +384,7 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Track the currently-running test item for monkeypatched connect() resolution."""
     with _ITEM_LOCK:
-        _auto_patch_state["current_item"] = item
+        _auto_patch_state.current_item = item
 
 
 # trylast: run after _pytest.runner's teardown, which runs fixture finalizers, so a
@@ -386,12 +393,12 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:  # noqa: ARG001
     """Clear current item and close all connections opened during this test."""
     with _ITEM_LOCK:
-        _auto_patch_state["current_item"] = None
+        _auto_patch_state.current_item = None
     connections = _OPEN_CONNECTIONS.pop(id(item), [])
     for conn in connections:
         with contextlib.suppress(Exception):
             conn.close()
-    session_obj: ReplaySession | None = _auto_patch_state["session_state"]
+    session_obj = _auto_patch_state.session
     if session_obj is not None:
         session_obj.release_test(item.nodeid)
 
@@ -536,7 +543,7 @@ def adbc_replay(
     )
     # Overwrite the eagerly-initialized session_state (set in pytest_sessionstart)
     # with this fully-configured instance that includes param_serialisers and scrubber.
-    _auto_patch_state["session_state"] = session
+    _auto_patch_state.session = session
     return session
 
 
