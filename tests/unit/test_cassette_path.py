@@ -18,11 +18,6 @@ class TestNodeIdToCassettePath:
         result = node_id_to_cassette_path("tests/test_basic.py::test_something", _BASE)
         assert result == _BASE / "test_basic" / "test_something"
 
-    def test_strips_tests_prefix(self) -> None:
-        """tests/ prefix is removed so cassette paths don't double-nest."""
-        result = node_id_to_cassette_path("tests/test_basic.py::test_fn", _BASE)
-        assert "tests" not in str(result.relative_to(_BASE))
-
     def test_nested_module(self) -> None:
         """Subdirectory module preserves directory structure."""
         result = node_id_to_cassette_path("tests/foo/test_bar.py::test_fn", _BASE)
@@ -47,20 +42,13 @@ class TestNodeIdToCassettePath:
     def test_preserves_original_casing(self) -> None:
         """Casing is NOT lowercased -- TestClass stays TestClass."""
         result = node_id_to_cassette_path("tests/test_file.py::MyTestClass::my_Test_Method", _BASE)
-        assert "MyTestClass" in str(result)
-        assert "my_Test_Method" in str(result)
-
-    def test_strips_py_extension(self) -> None:
-        """Module .py extension is stripped from cassette path."""
-        result = node_id_to_cassette_path("tests/test_basic.py::test_fn", _BASE)
-        for part in result.parts:
-            assert not part.endswith(".py"), f"Part {part!r} still has .py extension"
+        assert result == _BASE / "test_file" / "MyTestClass" / "my_Test_Method"
 
     def test_custom_cassette_dir(self) -> None:
         """cassette_dir parameter is respected."""
         custom = Path("custom/cassettes")
         result = node_id_to_cassette_path("tests/test_basic.py::test_fn", custom)
-        assert result.is_relative_to(custom)
+        assert result == custom / "test_basic" / "test_fn"
 
     def test_no_tests_prefix(self) -> None:
         """Node IDs without tests/ prefix work without stripping."""
@@ -182,12 +170,6 @@ class TestDifferentiatorSegmentSanitization:
             {"driver": "lib.driver.v2.so"}, ("driver",)
         )
         assert result == ("lib.driver.v2",)
-
-    def test_plain_value_without_path_or_extension_unchanged(self) -> None:
-        """Plain value without path separators or extension is unchanged."""
-        session = self._make_session()
-        result = session._extract_differentiator_segments({"driver": "databricks"}, ("driver",))
-        assert result == ("databricks",)
 
     def test_none_db_kwargs_returns_empty(self) -> None:
         """None db_kwargs returns empty tuple."""
