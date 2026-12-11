@@ -263,6 +263,20 @@ class TestCountAndLoadInteractions:
             assert sql == f"SELECT {i}"
             assert table.column("n").to_pylist() == [i]
 
+    def test_load_all_interactions_in_order_past_999(self, tmp_path: Path) -> None:
+        """Interaction 1000 loads after 999, though its file name sorts before 101's."""
+        cassette = tmp_path / "long"
+        cassette.mkdir()
+        table = pa.table({"n": [0]})
+        for i in range(1001):
+            sql_path, arrow_path, params_path = interaction_file_paths(cassette, i)
+            write_arrow_table(table, arrow_path)
+            write_sql_file(f"SELECT {i}", sql_path)
+            write_params_json(None, params_path)
+
+        sqls = [sql for sql, _, _ in load_all_interactions(cassette)]
+        assert sqls == [f"SELECT {i}" for i in range(1001)]
+
     def test_load_all_interactions_with_params(self, tmp_path: Path) -> None:
         """load_all_interactions preserves params correctly."""
         cassette = tmp_path / "withparams"
