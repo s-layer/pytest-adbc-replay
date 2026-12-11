@@ -11,7 +11,53 @@ Covers:
 
 from __future__ import annotations
 
+import textwrap
+
 import pytest
+
+
+def _fake_driver_conftest(package: str, connect_source: str, *, connect: str) -> str:
+    """
+    A conftest that installs a fake driver module ``<package>.dbapi``.
+
+    ``connect_source`` defines the driver's connect callable, named by the ``connect``
+    expression; it can record what it received in ``_REC`` and return
+    ``_fake_connection()``, a connection whose cursor answers every query with one row.
+    """
+    return (
+        textwrap.dedent(
+            """
+            import sys
+            import types
+            from pathlib import Path
+
+            import pyarrow as pa
+
+            def _fake_connection():
+                cur = types.SimpleNamespace()
+                cur.execute = lambda *a, **k: None
+                cur.fetch_arrow_table = lambda: pa.table({"answer": [1]})
+                cur.close = lambda: None
+                cur.__enter__ = lambda s=cur: s
+                cur.__exit__ = lambda *a: None
+                rc = types.SimpleNamespace()
+                rc.cursor = lambda *a, **k: cur
+                rc.close = lambda: None
+                return rc
+            """
+        )
+        + textwrap.dedent(connect_source)
+        + textwrap.dedent(
+            f"""
+            _mod = types.ModuleType("{package}.dbapi")
+            _mod.connect = {connect}
+            _parent = types.ModuleType("{package}")
+            _parent.dbapi = _mod
+            sys.modules["{package}"] = _parent
+            sys.modules["{package}.dbapi"] = _mod
+            """
+        )
+    )
 
 
 class TestAutoPatchIniKey:
@@ -584,35 +630,17 @@ class TestPatchedConnectSignaturePreservation:
     # A fake "Family A" driver whose connect() mirrors the ADBC dbapi shape
     # (uri, db_kwargs, conn_kwargs, **kwargs) and records what it received so the
     # outer test can assert db_kwargs actually arrived populated.
-    _FAKE_DRIVER_CONFTEST = """
-        import sys
-        import types
-        from pathlib import Path
-
+    _FAKE_DRIVER_CONFTEST = _fake_driver_conftest(
+        "fake_family_a_driver",
+        """
         _REC = Path(__file__).parent / "received_db_kwargs.txt"
 
         def connect(uri=None, db_kwargs=None, conn_kwargs=None, **kwargs):
             _REC.write_text(repr({"db_kwargs": db_kwargs, "kwargs": kwargs}))
-            import pyarrow as pa
-
-            cur = types.SimpleNamespace()
-            cur.execute = lambda *a, **k: None
-            cur.fetch_arrow_table = lambda: pa.table({"answer": [1]})
-            cur.close = lambda: None
-            cur.__enter__ = lambda s=cur: s
-            cur.__exit__ = lambda *a: None
-            rc = types.SimpleNamespace()
-            rc.cursor = lambda *a, **k: cur
-            rc.close = lambda: None
-            return rc
-
-        _mod = types.ModuleType("fake_family_a_driver.dbapi")
-        _mod.connect = connect
-        _parent = types.ModuleType("fake_family_a_driver")
-        _parent.dbapi = _mod
-        sys.modules["fake_family_a_driver"] = _parent
-        sys.modules["fake_family_a_driver.dbapi"] = _mod
-    """
+            return _fake_connection()
+    """,
+        connect="connect",
+    )
 
     def test_signature_introspecting_caller_gets_db_kwargs_in_record_mode(
         self, pytester: pytest.Pytester
@@ -660,35 +688,17 @@ class TestPatchedConnectSignaturePreservation:
     # A fake "manager"-style driver whose connect() takes the driver name as a
     # positional parameter (uri/driver first), mirroring
     # adbc_driver_manager.dbapi.connect(driver, ...). Records what it received.
-    _FAKE_POSITIONAL_CONFTEST = """
-        import sys
-        import types
-        from pathlib import Path
-
+    _FAKE_POSITIONAL_CONFTEST = _fake_driver_conftest(
+        "fake_manager_driver",
+        """
         _REC = Path(__file__).parent / "received_positional.txt"
 
         def connect(driver, db_kwargs=None, **kwargs):
             _REC.write_text(repr({"driver": driver, "db_kwargs": db_kwargs, "kwargs": kwargs}))
-            import pyarrow as pa
-
-            cur = types.SimpleNamespace()
-            cur.execute = lambda *a, **k: None
-            cur.fetch_arrow_table = lambda: pa.table({"answer": [1]})
-            cur.close = lambda: None
-            cur.__enter__ = lambda s=cur: s
-            cur.__exit__ = lambda *a: None
-            rc = types.SimpleNamespace()
-            rc.cursor = lambda *a, **k: cur
-            rc.close = lambda: None
-            return rc
-
-        _mod = types.ModuleType("fake_manager_driver.dbapi")
-        _mod.connect = connect
-        _parent = types.ModuleType("fake_manager_driver")
-        _parent.dbapi = _mod
-        sys.modules["fake_manager_driver"] = _parent
-        sys.modules["fake_manager_driver.dbapi"] = _mod
-    """
+            return _fake_connection()
+    """,
+        connect="connect",
+    )
 
     def test_positional_connect_arg_forwarded_in_record_mode(
         self, pytester: pytest.Pytester
@@ -777,11 +787,9 @@ class TestPatchedConnectSignaturePreservation:
     # A fake driver whose connect() is a callable instance with no introspectable
     # signature (inspect.signature() raises ValueError, as it does for some
     # C-extension/builtin callables) yet is still callable and records its args.
-    _FAKE_NOSIG_CONFTEST = """
-        import sys
-        import types
-        from pathlib import Path
-
+    _FAKE_NOSIG_CONFTEST = _fake_driver_conftest(
+        "fake_nosig_driver",
+        """
         _REC = Path(__file__).parent / "received_nosig.txt"
 
         class _NoSigConnect:
@@ -791,26 +799,10 @@ class TestPatchedConnectSignaturePreservation:
 
             def __call__(self, *args, **kwargs):
                 _REC.write_text(repr({"args": args, "kwargs": kwargs}))
-                import pyarrow as pa
-
-                cur = types.SimpleNamespace()
-                cur.execute = lambda *a, **k: None
-                cur.fetch_arrow_table = lambda: pa.table({"answer": [1]})
-                cur.close = lambda: None
-                cur.__enter__ = lambda s=cur: s
-                cur.__exit__ = lambda *a: None
-                rc = types.SimpleNamespace()
-                rc.cursor = lambda *a, **k: cur
-                rc.close = lambda: None
-                return rc
-
-        _mod = types.ModuleType("fake_nosig_driver.dbapi")
-        _mod.connect = _NoSigConnect()
-        _parent = types.ModuleType("fake_nosig_driver")
-        _parent.dbapi = _mod
-        sys.modules["fake_nosig_driver"] = _parent
-        sys.modules["fake_nosig_driver.dbapi"] = _mod
-    """
+                return _fake_connection()
+    """,
+        connect="_NoSigConnect()",
+    )
 
     def test_unintrospectable_signature_does_not_block_connect(
         self, pytester: pytest.Pytester

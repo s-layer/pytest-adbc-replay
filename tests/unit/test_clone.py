@@ -21,17 +21,7 @@ from pytest_adbc_replay._cassette_io import (
 from pytest_adbc_replay._connection import ReplayConnection
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
-from tests.unit.helpers import make_connection
-
-
-def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
-    """Pre-populate a cassette directory with one interaction."""
-    cassette.mkdir(parents=True, exist_ok=True)
-    canonical = normalise_sql(sql)
-    sql_path, arrow_path, params_path = interaction_file_paths(cassette, 0)
-    write_sql_file(canonical, sql_path)
-    write_arrow_table(table, arrow_path)
-    write_params_json(None, params_path)
+from tests.unit.helpers import make_connection, populate_cassette
 
 
 class TestAdBCClone:
@@ -41,7 +31,7 @@ class TestAdBCClone:
         """Create a ReplayConnection with a pre-populated cassette."""
         cassette = tmp_path / "cassette"
         table = pa.table({"id": [1], "name": ["test"]})
-        _populate_cassette(cassette, "SELECT 1", table)
+        populate_cassette(cassette, [("SELECT 1", table)])
         return make_connection(
             driver_module_name="adbc_driver_test",
             db_kwargs={},
@@ -145,7 +135,7 @@ class TestSharedWipeState:
         cassette = tmp_path / "cassette"
         # Pre-populate cassette with existing data that should be wiped
         table = pa.table({"old": [99]})
-        _populate_cassette(cassette, "SELECT old", table)
+        populate_cassette(cassette, [("SELECT old", table)])
         assert cassette.exists()
 
         # Create source in 'all' mode with a mock real connection

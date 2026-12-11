@@ -12,16 +12,12 @@ import pytest
 
 from pytest_adbc_replay._cassette_io import (
     cassette_has_interactions,
-    interaction_file_paths,
     load_all_interactions,
-    write_arrow_table,
-    write_params_json,
-    write_sql_file,
 )
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import normalise_sql
 from pytest_adbc_replay._session import ReplaySession
-from tests.unit.helpers import make_connection, make_cursor
+from tests.unit.helpers import make_connection, make_cursor, mock_real_cursor, populate_cassette
 
 if TYPE_CHECKING:
     from pytest_adbc_replay._connection import ReplayConnection
@@ -30,23 +26,6 @@ if TYPE_CHECKING:
 def _make_table(values: list[int]) -> pa.Table:
     """Create a simple pa.Table with one 'value' column."""
     return pa.table({"value": values})
-
-
-def _populate_cassette(cassette: Path, interactions: list[tuple[str, list[int]]]) -> None:
-    """Pre-populate a cassette directory with given SQL+result interactions."""
-    cassette.mkdir(parents=True, exist_ok=True)
-    for i, (sql, values) in enumerate(interactions):
-        sql_path, arrow_path, params_path = interaction_file_paths(cassette, i)
-        write_sql_file(sql, sql_path)
-        write_arrow_table(_make_table(values), arrow_path)
-        write_params_json(None, params_path)
-
-
-def _make_mock_cursor(result_table: pa.Table) -> MagicMock:
-    """Create a mock real ADBC cursor that returns result_table from fetch_arrow_table()."""
-    mock = MagicMock()
-    mock.fetch_arrow_table.return_value = result_table
-    return mock
 
 
 def _make_recording_connection(cassette: Path, mode: str) -> ReplayConnection:
@@ -91,7 +70,7 @@ class TestModeNone:
         """Replay mode loads result from cassette file (CASS-04)."""
         cassette = tmp_path / "test"
         canonical = normalise_sql("SELECT * FROM users")
-        _populate_cassette(cassette, [(canonical, [1, 2, 3])])
+        populate_cassette(cassette, [(canonical, _make_table([1, 2, 3]))])
 
         c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT * FROM users")
@@ -102,7 +81,7 @@ class TestModeNone:
         """SQL normalisation: 'select * from users' matches cassette for 'SELECT * FROM users'."""
         cassette = tmp_path / "test"
         canonical = normalise_sql("SELECT * FROM users")
-        _populate_cassette(cassette, [(canonical, [42])])
+        populate_cassette(cassette, [(canonical, _make_table([42]))])
 
         c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         # Execute with different casing — should match cassette via normalisation
@@ -139,9 +118,9 @@ class TestModeNone:
         """In none mode, real_cursor.execute() is never called (MODE-01)."""
         cassette = tmp_path / "test"
         canonical = normalise_sql("SELECT 1")
-        _populate_cassette(cassette, [(canonical, [99])])
+        populate_cassette(cassette, [(canonical, _make_table([99]))])
 
-        mock_real = _make_mock_cursor(_make_table([999]))
+        mock_real = mock_real_cursor(_make_table([999]))
         c = make_cursor(real_cursor=mock_real, mode="none", cassette_path=cassette)
         c.execute("SELECT 1")
         mock_real.execute.assert_not_called()
@@ -161,7 +140,7 @@ class TestModeOnce:
         """Once mode records to new cassette when cassette_has_interactions is False."""
         cassette = tmp_path / "new"
         result_table = _make_table([10, 20])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
@@ -175,9 +154,9 @@ class TestModeOnce:
         """Once mode replays from existing cassette without calling real cursor."""
         cassette = tmp_path / "existing"
         canonical = normalise_sql("SELECT id FROM t")
-        _populate_cassette(cassette, [(canonical, [55])])
+        populate_cassette(cassette, [(canonical, _make_table([55]))])
 
-        mock_real = _make_mock_cursor(_make_table([999]))
+        mock_real = mock_real_cursor(_make_table([999]))
         c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
@@ -190,7 +169,7 @@ class TestModeOnce:
         cassette = tmp_path / "empty"
         cassette.mkdir()
         result_table = _make_table([7])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT 1")
@@ -200,7 +179,7 @@ class TestModeOnce:
         """Recorded result is immediately available for fetching in once mode."""
         cassette = tmp_path / "new"
         result_table = _make_table([10, 20])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="once", cassette_path=cassette)
         c.execute("SELECT id FROM t")
@@ -294,9 +273,12 @@ class TestModeOnce:
     def test_replays_every_query_from_existing_cassette(self, tmp_path: Path) -> None:
         """Once mode with a recorded cassette replays all queries, from any cursor."""
         cassette = tmp_path / "existing"
-        _populate_cassette(
+        populate_cassette(
             cassette,
-            [(normalise_sql("SELECT a FROM t"), [1]), (normalise_sql("SELECT b FROM t"), [2])],
+            [
+                (normalise_sql("SELECT a FROM t"), _make_table([1])),
+                (normalise_sql("SELECT b FROM t"), _make_table([2])),
+            ],
         )
         conn = _make_recording_connection(cassette, "once")
         first = conn.cursor()
@@ -323,9 +305,9 @@ class TestModeNewEpisodes:
         """new_episodes replays interactions already in the cassette."""
         cassette = tmp_path / "partial"
         canonical = normalise_sql("SELECT id FROM t")
-        _populate_cassette(cassette, [(canonical, [100])])
+        populate_cassette(cassette, [(canonical, _make_table([100]))])
 
-        mock_real = _make_mock_cursor(_make_table([999]))
+        mock_real = mock_real_cursor(_make_table([999]))
         c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         c.execute("SELECT id FROM t")
 
@@ -338,7 +320,7 @@ class TestModeNewEpisodes:
         cassette = tmp_path / "partial"
         cassette.mkdir()  # Empty cassette — no interactions
         result_table = _make_table([200])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         c.execute("SELECT id FROM t")
@@ -351,10 +333,10 @@ class TestModeNewEpisodes:
         """new_episodes replays existing SQL, records new SQL in same test."""
         cassette = tmp_path / "mixed"
         canonical_a = normalise_sql("SELECT a FROM t")
-        _populate_cassette(cassette, [(canonical_a, [1, 2])])
+        populate_cassette(cassette, [(canonical_a, _make_table([1, 2]))])
 
         new_result = _make_table([99])
-        mock_real = _make_mock_cursor(new_result)
+        mock_real = mock_real_cursor(new_result)
 
         c = make_cursor(real_cursor=mock_real, mode="new_episodes", cassette_path=cassette)
         # Existing interaction — replayed
@@ -377,10 +359,10 @@ class TestModeAll:
         """All mode deletes the existing cassette directory on first execute()."""
         cassette = tmp_path / "existing"
         canonical = normalise_sql("SELECT 1")
-        _populate_cassette(cassette, [(canonical, [1, 2, 3])])
+        populate_cassette(cassette, [(canonical, _make_table([1, 2, 3]))])
 
         result_table = _make_table([99])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT 1")
@@ -393,7 +375,7 @@ class TestModeAll:
         """All mode always calls real cursor.execute()."""
         cassette = tmp_path / "new"
         result_table = _make_table([77])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT 1")
@@ -403,9 +385,9 @@ class TestModeAll:
         """All mode does not wipe cassette if execute() is never called."""
         cassette = tmp_path / "keep"
         canonical = normalise_sql("SELECT 1")
-        _populate_cassette(cassette, [(canonical, [42])])
+        populate_cassette(cassette, [(canonical, _make_table([42]))])
 
-        mock_real = _make_mock_cursor(_make_table([0]))
+        mock_real = mock_real_cursor(_make_table([0]))
         _c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         # Never call execute() — cassette should still exist
         assert cassette.exists()
@@ -415,7 +397,7 @@ class TestModeAll:
         """All mode creates new cassette when none existed before."""
         cassette = tmp_path / "fresh"
         result_table = _make_table([5, 6, 7])
-        mock_real = _make_mock_cursor(result_table)
+        mock_real = mock_real_cursor(result_table)
 
         c = make_cursor(real_cursor=mock_real, mode="all", cassette_path=cassette)
         c.execute("SELECT id FROM t")
@@ -431,7 +413,7 @@ class TestModeAll:
         started at index 0 and overwrote the first cursor's recording.
         """
         cassette = tmp_path / "existing"
-        _populate_cassette(cassette, [(normalise_sql("SELECT old"), [0])])
+        populate_cassette(cassette, [(normalise_sql("SELECT old"), _make_table([0]))])
         conn = _make_recording_connection(cassette, "all")
         first = conn.cursor()
         second = conn.cursor()
@@ -451,11 +433,11 @@ class TestOrderedQueueReplay:
         cassette = tmp_path / "duplicate"
         canonical = normalise_sql("SELECT * FROM t")
         # Two interactions with same SQL, different results
-        _populate_cassette(
+        populate_cassette(
             cassette,
             [
-                (canonical, [1, 2]),
-                (canonical, [3, 4]),
+                (canonical, _make_table([1, 2])),
+                (canonical, _make_table([3, 4])),
             ],
         )
 
@@ -473,7 +455,7 @@ class TestOrderedQueueReplay:
         """Third execute() with same SQL raises CassetteMissError when only 2 recorded."""
         cassette = tmp_path / "exhausted"
         canonical = normalise_sql("SELECT * FROM t")
-        _populate_cassette(cassette, [(canonical, [1]), (canonical, [2])])
+        populate_cassette(cassette, [(canonical, _make_table([1])), (canonical, _make_table([2]))])
 
         c = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
         c.execute("SELECT * FROM t")  # 1st — OK
@@ -486,11 +468,11 @@ class TestOrderedQueueReplay:
         cassette = tmp_path / "multi"
         canonical_a = normalise_sql("SELECT a FROM t")
         canonical_b = normalise_sql("SELECT b FROM t")
-        _populate_cassette(
+        populate_cassette(
             cassette,
             [
-                (canonical_a, [10]),
-                (canonical_b, [20]),
+                (canonical_a, _make_table([10])),
+                (canonical_b, _make_table([20])),
             ],
         )
 

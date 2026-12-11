@@ -16,38 +16,10 @@ from pytest_adbc_replay._cassette_io import (
     write_sql_file,
 )
 from pytest_adbc_replay._normaliser import normalise_sql
-from tests.unit.helpers import make_cursor
+from tests.unit.helpers import executed_cursor, make_cursor, populate_cassette, replay_cursor
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from pytest_adbc_replay._cursor import ReplayCursor
-
-
-def _populate_cassette(cassette: Path, sql: str, table: pa.Table) -> None:
-    """Pre-populate a cassette directory with one interaction."""
-    cassette.mkdir(parents=True, exist_ok=True)
-    canonical = normalise_sql(sql)
-    sql_path, arrow_path, params_path = interaction_file_paths(cassette, 0)
-    write_sql_file(canonical, sql_path)
-    write_arrow_table(table, arrow_path)
-    write_params_json(None, params_path)
-
-
-def _executed_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -> ReplayCursor:
-    """Build a cursor with a populated cassette and call execute() to load _pending."""
-    cassette = tmp_path / "test"
-    _populate_cassette(cassette, sql, table)
-    cursor = make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
-    cursor.execute(sql)
-    return cursor
-
-
-def _unexecuted_cursor(tmp_path: Path, table: pa.Table, sql: str = "SELECT 1") -> ReplayCursor:
-    """Build a populated cursor that has NOT been executed yet."""
-    cassette = tmp_path / "test"
-    _populate_cassette(cassette, sql, table)
-    return make_cursor(real_cursor=None, mode="none", cassette_path=cassette)
 
 
 class _CapsuleShim:
@@ -73,21 +45,21 @@ class _CapsuleShim:
 class TestFetchRecordBatch:
     def test_returns_record_batch_reader(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1, 2, 3], "name": ["a", "b", "c"]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         reader = cursor.fetch_record_batch()
         assert isinstance(reader, pa.RecordBatchReader)
         assert reader.read_all().equals(table)
 
     def test_empty_result_valid_reader(self, tmp_path: Path) -> None:
         table = pa.table({"id": pa.array([], type=pa.int64())})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         reader = cursor.fetch_record_batch()
         assert isinstance(reader, pa.RecordBatchReader)
         assert reader.read_all().num_rows == 0
 
     def test_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetch_record_batch()
         msg = str(exc_info.value)
@@ -103,21 +75,21 @@ class TestFetchRecordBatch:
 class TestFetchArrow:
     def test_returns_consumable_capsule(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1, 2, 3]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         capsule = cursor.fetch_arrow()
         result = pa.RecordBatchReader.from_stream(_CapsuleShim(capsule)).read_all()
         assert result.equals(table)
 
     def test_empty_result_valid_capsule(self, tmp_path: Path) -> None:
         table = pa.table({"id": pa.array([], type=pa.int64())})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         capsule = cursor.fetch_arrow()
         result = pa.RecordBatchReader.from_stream(_CapsuleShim(capsule)).read_all()
         assert result.num_rows == 0
 
     def test_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetch_arrow()
         msg = str(exc_info.value)
@@ -126,14 +98,14 @@ class TestFetchArrow:
 
     def test_second_call_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         cursor.fetch_arrow()
         with pytest.raises(ProgrammingError):
             cursor.fetch_arrow()
 
     def test_after_other_consumer_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         cursor.fetch_record_batch()  # a consuming fetch
         with pytest.raises(ProgrammingError):
             cursor.fetch_arrow()
@@ -145,14 +117,14 @@ class TestFetchArrow:
     def test_after_legacy_consumer_raises(self, tmp_path: Path, method: str) -> None:
         """fetch_arrow()'s must-be-first guard must hold after legacy fetches too."""
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         getattr(cursor, method)()  # a legacy consuming fetch marks the result accessed
         with pytest.raises(ProgrammingError):
             cursor.fetch_arrow()
 
     def test_capsule_single_use_at_c_level(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         capsule = cursor.fetch_arrow()
         shim = _CapsuleShim(capsule)
         pa.RecordBatchReader.from_stream(shim).read_all()  # consumes the capsule
@@ -162,7 +134,7 @@ class TestFetchArrow:
     def test_fresh_execute_resets_consumption(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
         cassette = tmp_path / "test"
-        _populate_cassette(cassette, "SELECT 1", table)
+        populate_cassette(cassette, [("SELECT 1", table)])
         # Record a second identical interaction so the queue has two entries.
         sql_path, arrow_path, params_path = interaction_file_paths(cassette, 1)
         canonical = normalise_sql("SELECT 1")
@@ -185,14 +157,14 @@ class TestFetchArrow:
 class TestFetchallArrow:
     def test_returns_table_equal_to_fetch_arrow_table(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1, 2], "name": ["x", "y"]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         result = cursor.fetchallarrow()
         assert isinstance(result, pa.Table)
         assert result.equals(cursor.fetch_arrow_table())
 
     def test_emits_no_warning(self, tmp_path: Path, recwarn: pytest.WarningsRecorder) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         cursor.fetchallarrow()
         assert len(recwarn.list) == 0
 
@@ -200,7 +172,7 @@ class TestFetchallArrow:
         # D-02: fetchallarrow inherits the pre-execute guard via its
         # fetch_arrow_table() delegation (previously lenient — intended breaking change).
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetchallarrow()
         msg = str(exc_info.value)
@@ -216,7 +188,7 @@ class TestFetchallArrow:
 class TestExecuteResetsConsumptionState:
     def test_before_execute_guard_in_none_mode(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError):
             cursor.fetch_record_batch()
 
@@ -230,7 +202,7 @@ class TestFetchDf:
     def test_returns_pandas_dataframe(self, tmp_path: Path) -> None:
         pd = pytest.importorskip("pandas")
         table = pa.table({"id": [1, 2, 3], "name": ["a", "b", "c"]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         df = cast("Any", cursor.fetch_df())
         assert isinstance(df, pd.DataFrame)
         assert df["id"].tolist() == [1, 2, 3]
@@ -239,13 +211,13 @@ class TestFetchDf:
     def test_empty_result_empty_dataframe(self, tmp_path: Path) -> None:
         pytest.importorskip("pandas")
         table = pa.table({"id": pa.array([], type=pa.int64())})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         df = cast("Any", cursor.fetch_df())
         assert len(df) == 0
 
     def test_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetch_df()
         msg = str(exc_info.value)
@@ -256,7 +228,7 @@ class TestFetchDf:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         # Setting the module to None in sys.modules makes `import pandas` raise
         # ImportError — the canonical way to simulate absence without uninstalling.
         monkeypatch.setitem(sys.modules, "pandas", None)
@@ -274,7 +246,7 @@ class TestFetchPolars:
     def test_returns_polars_dataframe(self, tmp_path: Path) -> None:
         pl = pytest.importorskip("polars")
         table = pa.table({"id": [1, 2, 3], "name": ["a", "b", "c"]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         df = cast("Any", cursor.fetch_polars())
         assert isinstance(df, pl.DataFrame)
         assert df["id"].to_list() == [1, 2, 3]
@@ -283,13 +255,13 @@ class TestFetchPolars:
     def test_empty_result_empty_dataframe(self, tmp_path: Path) -> None:
         pytest.importorskip("polars")
         table = pa.table({"id": pa.array([], type=pa.int64())})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         df = cast("Any", cursor.fetch_polars())
         assert len(df) == 0
 
     def test_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetch_polars()
         msg = str(exc_info.value)
@@ -300,7 +272,7 @@ class TestFetchPolars:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         table = pa.table({"id": [1]})
-        cursor = _executed_cursor(tmp_path, table)
+        cursor = executed_cursor(tmp_path, table)
         monkeypatch.setitem(sys.modules, "polars", None)
         with pytest.raises(ImportError) as exc_info:
             cursor.fetch_polars()
@@ -316,7 +288,7 @@ class TestFetchPolars:
 class TestLegacyFetchBeforeExecuteRaises:
     def test_fetch_arrow_table_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetch_arrow_table()
         msg = str(exc_info.value)
@@ -325,7 +297,7 @@ class TestLegacyFetchBeforeExecuteRaises:
 
     def test_fetchall_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetchall()
         msg = str(exc_info.value)
@@ -334,7 +306,7 @@ class TestLegacyFetchBeforeExecuteRaises:
 
     def test_fetchone_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetchone()
         msg = str(exc_info.value)
@@ -343,7 +315,7 @@ class TestLegacyFetchBeforeExecuteRaises:
 
     def test_fetchmany_before_execute_raises(self, tmp_path: Path) -> None:
         table = pa.table({"id": [1]})
-        cursor = _unexecuted_cursor(tmp_path, table)
+        cursor = replay_cursor(tmp_path, table)
         with pytest.raises(ProgrammingError) as exc_info:
             cursor.fetchmany(1)
         msg = str(exc_info.value)
