@@ -82,14 +82,13 @@ is part of the match. On replay, the plugin scrubs the params of each `execute()
 before it looks for a recording. A query you run with the real password matches the recording
 that stored `REDACTED`.
 
-With `adbc_auto_patch`, a patched `connect()` only picks up your `adbc_scrubber` (and your
-`adbc_param_serialisers`) once some test in the run has requested the `adbc_replay` fixture.
-Until then it records and replays without them, so a secret can reach the cassette, and a test
-run on its own (`pytest -k ...`) can miss a recording that stored `REDACTED`. Request the fixture
-for every cassette test, for example with `usefixtures = adbc_replay` in your pytest ini settings,
-or `pytestmark = pytest.mark.usefixtures("adbc_replay")` at the top of each test module.
+With `adbc_auto_patch`, a patched `connect()` uses your `adbc_scrubber` and
+`adbc_param_serialisers` in every test marked `adbc_cassette`, whether or not the test requests
+a fixture. Define each override once, in the rootdir `conftest.py` or a plugin: the session
+holds one of each, so a cassette test that sees a different one (from a subdirectory's
+`conftest.py`) fails at setup rather than recording without it.
 
-So keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
+Keep scrubbing deterministic. A scrubber that returns a different value on each call, or that
 changes between the recording run and the replay run, makes replay miss. Two queries whose params
 differ only in a scrubbed value share one match key, and replay returns their results in the order
 they were recorded.

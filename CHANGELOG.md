@@ -22,6 +22,7 @@
 - A handler for a subclass of a built-in type, such as `pandas.Timestamp`, is now used. The built-in `datetime` handler used to win. Lookup now walks the value's class hierarchy and picks the most specific handler.
 - A cassette with more than 999 interactions now replays in recorded order. Files were sorted by name, so `1000_` came before `101_`.
 - A replay miss's "Interaction N not found" message now names the position of the query that missed, not the cassette's length.
+- With `adbc_auto_patch`, a patched `connect()` ignored your `adbc_scrubber` and `adbc_param_serialisers` fixtures until some test requested `adbc_replay`, so a suite that relied on auto-patch alone wrote unscrubbed secrets and unserialised params into its cassettes. With `adbc_auto_patch` set, the plugin now resolves `adbc_replay` for every test marked `adbc_cassette`; tests without the marker, and suites without `adbc_auto_patch`, don't build the fixtures. Since the session holds one scrubber and one set of serialisers, a cassette test that sees different overrides than the first one did (from a subdirectory's `conftest.py`) now fails at setup: define them once, in the rootdir `conftest.py`. Cassettes recorded through auto-patch alone with a scrubber or serialiser store the unscrubbed form: check them for secrets, and re-record them with `--adbc-record=all`.
 
 ## [1.3.0] - 2026-10-27
 

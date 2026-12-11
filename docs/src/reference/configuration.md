@@ -166,7 +166,7 @@ Key behaviours:
 - Only drivers in this list have their `connect()` intercepted.
 - Only tests with `@pytest.mark.adbc_cassette` are intercepted — unmarked tests receive the real `connect()` unchanged.
 - If a listed driver module is not installed, the plugin skips it silently. This means replay-only CI environments do not need the driver installed.
-- Session-scoped and module-scoped connections cannot use auto-patching (the monkeypatch fires once per test). Use the `adbc_connect` fixture or `adbc_replay.wrap()` for those cases.
+- Session-scoped and module-scoped connections cannot use auto-patching (the monkeypatch fires once per test). Use the `adbc_connect` fixture or `adbc_replay.wrap()` for those cases. Such a connection, or one a class-scoped fixture opens, can also skip your `adbc_scrubber` and `adbc_param_serialisers`: it may be opened before the plugin builds the session that holds them.
 
 ### Rootdir
 
