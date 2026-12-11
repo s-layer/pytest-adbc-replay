@@ -83,9 +83,9 @@ class TestApplyScrubbing:
 
     def test_fixture_scrubber_called_after_config(self) -> None:
         """Config scrubbing runs first; fixture receives already-scrubbed params."""
-        calls: list[tuple[Any, str]] = []
+        calls: list[tuple[Any, str | None]] = []
 
-        def scrubber(p: Any, driver_name: str) -> Any:
+        def scrubber(p: Any, driver_name: str | None) -> Any:
             calls.append((p, driver_name))
             return p
 
@@ -101,7 +101,7 @@ class TestApplyScrubbing:
     def test_fixture_returning_none_keeps_config_result(self) -> None:
         """Fixture returning None -> config-scrubbed params written unchanged."""
 
-        def scrubber(p: Any, driver_name: str) -> None:
+        def scrubber(p: Any, driver_name: str | None) -> None:
             return None
 
         params: dict[str, Any] = {"token": "abc", "x": 1}
@@ -111,7 +111,7 @@ class TestApplyScrubbing:
     def test_fixture_returning_dict_wins(self) -> None:
         """Fixture return value replaces config-scrubbed params."""
 
-        def scrubber(p: Any, driver_name: str) -> dict[str, Any]:
+        def scrubber(p: Any, driver_name: str | None) -> dict[str, Any]:
             return {"custom": "CUSTOM_REDACTED"}
 
         params: dict[str, Any] = {"token": "abc", "x": 1}
@@ -128,9 +128,9 @@ class TestApplyScrubbing:
         assert result is None
 
     def test_fixture_receives_driver_name(self) -> None:
-        received: list[str] = []
+        received: list[str | None] = []
 
-        def scrubber(p: Any, driver_name: str) -> Any:
+        def scrubber(p: Any, driver_name: str | None) -> Any:
             received.append(driver_name)
             return p
 

@@ -17,6 +17,8 @@ from pytest_adbc_replay._session import ReplaySession
 if TYPE_CHECKING:
     from collections.abc import Generator
 
+    from pytest_adbc_replay._types import Scrubber
+
 _RECORD_MODES = ("none", "once", "new_episodes", "all")
 
 # --- Auto-patch state -----------------------------------------------------------
@@ -416,7 +418,7 @@ def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
 
 
 @pytest.fixture(scope="session")
-def adbc_scrubber() -> object:
+def adbc_scrubber() -> Scrubber | None:
     """
     Session-scoped fixture providing a scrubbing callback for recorded data.
 
@@ -452,7 +454,7 @@ def adbc_scrubber() -> object:
 def adbc_replay(
     request: pytest.FixtureRequest,
     adbc_param_serialisers: dict[Any, dict[str, Any]] | None,
-    adbc_scrubber: object,
+    adbc_scrubber: Scrubber | None,
 ) -> ReplaySession:
     """
     Session-scoped fixture providing ADBC record/replay state.
@@ -471,6 +473,13 @@ def adbc_replay(
                 request=request,
             )
     """
+    # A fixture override can return anything; a non-callable one would otherwise be
+    # skipped and let the values it was meant to hide into committed cassettes.
+    if adbc_scrubber is not None and not callable(adbc_scrubber):
+        raise TypeError(
+            "adbc_scrubber must return a callable or None, "
+            f"got {type(adbc_scrubber).__name__}: {adbc_scrubber!r}"
+        )
     cli_mode = cast("str | None", request.config.getoption("--adbc-record"))
     ini_mode: str = cast("str", request.config.getini("adbc_record_mode")) or "none"
     mode: str = cli_mode if cli_mode is not None else ini_mode

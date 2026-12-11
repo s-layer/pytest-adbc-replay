@@ -12,6 +12,8 @@ from pytest_adbc_replay._cursor import ReplayCursor
 if TYPE_CHECKING:
     from types import TracebackType
 
+    from pytest_adbc_replay._types import Scrubber
+
 
 class ReplayConnection:
     """
@@ -36,7 +38,7 @@ class ReplayConnection:
         conn_args: tuple[Any, ...] = (),
         scrub_keys_global: list[str] | None = None,
         scrub_keys_per_driver: dict[str, list[str]] | None = None,
-        scrubber: object = None,
+        scrubber: Scrubber | None = None,
         scrub_result_keys_global: list[str] | None = None,
         scrub_result_keys_per_driver: dict[str, list[str]] | None = None,
         cassette_state: CassetteState | None = None,

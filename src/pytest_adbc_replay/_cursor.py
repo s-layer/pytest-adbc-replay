@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
     from pytest_adbc_replay._connection import ReplayConnection
+    from pytest_adbc_replay._types import Scrubber
 
 
 # ---------------------------------------------------------------------------
@@ -75,7 +76,7 @@ def apply_scrubbing(
     global_keys: list[str],
     per_driver_keys: dict[str, list[str]],
     driver_name: str | None,
-    scrubber: object,
+    scrubber: Scrubber | None,
 ) -> Any:
     """
     Apply the full scrubbing pipeline to serialised parameters.
@@ -97,8 +98,8 @@ def apply_scrubbing(
         Scrubbed parameters ready for ``write_params_json()``.
     """
     result = _apply_config_scrubbing(params_raw, global_keys, per_driver_keys, driver_name)
-    if scrubber is not None and callable(scrubber):
-        fixture_result: Any = scrubber(result, driver_name)  # type: ignore[call-arg]
+    if scrubber is not None:
+        fixture_result = scrubber(result, driver_name)
         if fixture_result is not None:
             result = fixture_result
     return result
@@ -123,7 +124,7 @@ class ReplayCursor:
         scrub_keys_global: list[str] | None = None,
         scrub_keys_per_driver: dict[str, list[str]] | None = None,
         driver_name: str | None = None,
-        scrubber: object = None,
+        scrubber: Scrubber | None = None,
         scrub_result_keys_global: list[str] | None = None,
         scrub_result_keys_per_driver: dict[str, list[str]] | None = None,
         cassette_state: CassetteState | None = None,

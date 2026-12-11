@@ -11,7 +11,6 @@ The files themselves must give back exactly what was recorded.
 from __future__ import annotations
 
 import datetime as dt
-import json
 import uuid
 import warnings
 from decimal import Decimal
@@ -34,8 +33,8 @@ from pytest_adbc_replay._cursor import apply_scrubbing
 from pytest_adbc_replay._normaliser import NormalisationWarning, normalise_sql
 from pytest_adbc_replay._params import (
     build_registry,
-    deserialise_params,
     cassette_key,
+    deserialise_params,
     serialise_params,
 )
 

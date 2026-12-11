@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     import pytest
 
     from pytest_adbc_replay._connection import ReplayConnection
+    from pytest_adbc_replay._types import Scrubber
 
 
 _DEFAULT_CASSETTE_DIR = Path("tests/cassettes")
@@ -30,7 +31,7 @@ class ReplaySession:
         mode: str,
         cassette_dir: Path = _DEFAULT_CASSETTE_DIR,
         param_serialisers: dict[Any, dict[str, Any]] | None = None,
-        scrubber: object = None,
+        scrubber: Scrubber | None = None,
         dialect_global: str | None = None,
         dialect_per_driver: dict[str, str] | None = None,
         scrub_keys_global: list[str] | None = None,

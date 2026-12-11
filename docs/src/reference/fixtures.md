@@ -84,7 +84,8 @@ def db_conn(adbc_replay, request):
 **Scope:** session
 **Type:** `Callable[[dict | None, str], dict | None] | None`
 **Default:** `None` (no scrubbing)
-**Status:** Active — called at record time for each interaction that has params
+**Status:** Active. Called on every `execute()`, when recording and when replaying, because the
+scrubbed params are part of the key a query is matched on.
 
 `adbc_scrubber` is a hook for custom scrubbing of parameter values before they are written to the
 `.json` cassette file. It runs after config-based scrubbing (`adbc_scrub_keys`) has already been
@@ -105,6 +106,10 @@ The callable receives two arguments:
 
 Return the modified dict to replace the params, or return `None` to leave the config-scrubbed
 params unchanged.
+
+If the fixture returns anything other than a callable or `None`, such as a dict of keys, the
+`adbc_replay` fixture raises `TypeError` and every test that uses it errors. A wrong return value
+is never ignored, since that would write the values you meant to hide into the cassette.
 
 **Override:**
 
