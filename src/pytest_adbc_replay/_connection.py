@@ -12,6 +12,7 @@ from pytest_adbc_replay._cursor import ReplayCursor
 if TYPE_CHECKING:
     from types import TracebackType
 
+    from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
 
@@ -33,7 +34,7 @@ class ReplayConnection:
         mode: str,
         cassette_path: Path,
         dialect: str | None = None,
-        param_serialisers: dict[Any, dict[str, Any]] | None = None,
+        param_serialisers: SerialiserRegistry | None = None,
         connect_fn: Any = None,
         conn_args: tuple[Any, ...] = (),
         scrub_keys_global: list[str] | None = None,

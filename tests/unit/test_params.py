@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from pytest_adbc_replay import NO_DEFAULT_SERIALISERS
+import pytest
+
+from pytest_adbc_replay import NO_DEFAULT_SERIALISERS, SerialiserHandler
 from pytest_adbc_replay._params import _NoDefaultSerialisers, build_registry, serialise_params
 
 
@@ -26,7 +28,7 @@ class TestNoDefaultSerialisers:
         assert isinstance(result, _NoDefaultSerialisers)
 
     def test_or_preserves_entries(self) -> None:
-        handler = {"serialise": str}
+        handler: SerialiserHandler = {"serialise": str}
         result = NO_DEFAULT_SERIALISERS | {str: handler}
         assert result == {str: handler}
 
@@ -57,7 +59,7 @@ class TestBuildRegistry:
         assert result == {}
 
     def test_sentinel_or_types_excludes_builtins(self) -> None:
-        handler = {"serialise": str}
+        handler: SerialiserHandler = {"serialise": str}
         result = build_registry(NO_DEFAULT_SERIALISERS | {float: handler})
         assert result == {float: handler}
         assert datetime not in result
@@ -68,13 +70,13 @@ class TestBuildRegistry:
         def ser_date(d: date) -> int:
             return d.year
 
-        custom_handler: dict[str, object] = {"serialise": ser_date}
+        custom_handler: SerialiserHandler = {"serialise": ser_date}
         result = build_registry(NO_DEFAULT_SERIALISERS | {date: custom_handler})
         assert result == {date: custom_handler}
         assert datetime not in result
 
     def test_plain_dict_merges_with_builtins(self) -> None:
-        handler = {"serialise": str}
+        handler: SerialiserHandler = {"serialise": str}
         result = build_registry({float: handler})
         assert float in result
         assert datetime in result
@@ -83,7 +85,7 @@ class TestBuildRegistry:
         def ser_custom(d: date) -> str:
             return "custom"
 
-        custom_handler: dict[str, object] = {"serialise": ser_custom}
+        custom_handler: SerialiserHandler = {"serialise": ser_custom}
         result = build_registry({date: custom_handler})
         assert result[date] is custom_handler
         assert datetime in result  # other builtins preserved
@@ -91,6 +93,14 @@ class TestBuildRegistry:
     def test_plain_empty_dict_returns_empty(self) -> None:
         result = build_registry({})
         assert result == {}
+
+    def test_handler_without_serialise_is_rejected(self) -> None:
+        with pytest.raises(TypeError, match=r"handler for float must be a dict with a callable"):
+            build_registry({float: {}})  # pyright: ignore[reportArgumentType]
+
+    def test_bare_callable_handler_is_rejected(self) -> None:
+        with pytest.raises(TypeError, match=r"handler for float must be a dict with a callable"):
+            build_registry({float: str})  # pyright: ignore[reportArgumentType]
 
 
 class _Timestamp(datetime):

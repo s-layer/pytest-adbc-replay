@@ -17,6 +17,7 @@ from pytest_adbc_replay._session import ReplaySession
 if TYPE_CHECKING:
     from collections.abc import Generator
 
+    from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
 _RECORD_MODES = ("none", "once", "new_episodes", "all")
@@ -404,7 +405,7 @@ def pytest_report_header(config: pytest.Config) -> str:
 
 
 @pytest.fixture(scope="session")
-def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
+def adbc_param_serialisers() -> SerialiserRegistry | None:
     """
     Session-scoped fixture providing custom parameter serialisers for ADBC replay.
 
@@ -412,22 +413,22 @@ def adbc_param_serialisers() -> dict[Any, dict[str, Any]] | None:
     for non-JSON-native parameter types (e.g. numpy arrays, custom date wrappers).
 
     Returns:
-        A dict mapping Python types to serialiser dicts, or None to use defaults.
-        Each serialiser dict must have "serialise" and "type_tag" keys, and
-        optionally a "deserialise" key.
+        A dict mapping Python types to ``SerialiserHandler`` dicts, or None to use the
+        built-ins. Each handler needs a ``"serialise"`` callable that turns a value
+        into something JSON can store. A value matches the handler of its most
+        specific registered type.
 
     Example::
 
         import pytest
         import numpy as np
-        from pytest_adbc_replay import NO_DEFAULT_SERIALISERS
+        from pytest_adbc_replay import SerialiserHandler
 
         @pytest.fixture(scope="session")
-        def adbc_param_serialisers():
+        def adbc_param_serialisers() -> dict[type, SerialiserHandler]:
             return {
                 np.int64: {
-                    "type_tag": "numpy.int64",
-                    "serialise": lambda v: {"value": int(v)},
+                    "serialise": lambda v: {"__type__": "numpy.int64", "value": int(v)},
                 },
             }
     """
@@ -470,7 +471,7 @@ def adbc_scrubber() -> Scrubber | None:
 @pytest.fixture(scope="session")
 def adbc_replay(
     request: pytest.FixtureRequest,
-    adbc_param_serialisers: dict[Any, dict[str, Any]] | None,
+    adbc_param_serialisers: SerialiserRegistry | None,
     adbc_scrubber: Scrubber | None,
 ) -> ReplaySession:
     """

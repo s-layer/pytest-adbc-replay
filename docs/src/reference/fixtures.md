@@ -140,7 +140,7 @@ callable sees. Use config for simple key redaction and the fixture for anything 
 ## `adbc_param_serialisers`
 
 **Scope:** session
-**Type:** `dict[type, Callable] | NO_DEFAULT_SERIALISERS`
+**Type:** `dict[type, SerialiserHandler] | NO_DEFAULT_SERIALISERS`
 **Default:** built-in serialisers for standard Python types
 
 `adbc_param_serialisers` extends or replaces the JSON serialisation logic for parameter types not handled by the default encoder.
@@ -156,10 +156,10 @@ import pytest
 
 @pytest.fixture(scope="session")
 def adbc_param_serialisers():
-    return {np.ndarray: lambda arr: arr.tolist()}
+    return {np.ndarray: {"serialise": lambda arr: arr.tolist()}}
 ```
 
-The fixture returns a `dict` mapping `type` to a callable. The callable receives the value and must return a JSON-serialisable object.
+The fixture returns a `dict` mapping `type` to a `SerialiserHandler`: a dict with a `"serialise"` callable that receives the value and must return a JSON-serialisable object. A `"deserialise"` entry is accepted but never called, because replay matches on the serialised form. A value uses the handler of its most specific registered type. A handler without a callable `"serialise"` entry raises `TypeError`.
 
 **`NO_DEFAULT_SERIALISERS` sentinel:**
 
@@ -182,7 +182,6 @@ def adbc_param_serialisers():
     return NO_DEFAULT_SERIALISERS | {
         decimal.Decimal: {
             "serialise": lambda v: {"__type__": "Decimal", "value": str(v)},
-            "deserialise": lambda d: decimal.Decimal(d["value"]),
         },
     }
 ```

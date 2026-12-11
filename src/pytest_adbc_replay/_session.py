@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pytest_adbc_replay._cassette_path import node_id_to_cassette_path
 from pytest_adbc_replay._cassette_state import CassetteState
@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     import pytest
 
     from pytest_adbc_replay._connection import ReplayConnection
+    from pytest_adbc_replay._params import SerialiserRegistry
     from pytest_adbc_replay._types import Scrubber
 
 
@@ -30,7 +31,7 @@ class ReplaySession:
         self,
         mode: str,
         cassette_dir: Path = _DEFAULT_CASSETTE_DIR,
-        param_serialisers: dict[Any, dict[str, Any]] | None = None,
+        param_serialisers: SerialiserRegistry | None = None,
         scrubber: Scrubber | None = None,
         dialect_global: str | None = None,
         dialect_per_driver: dict[str, str] | None = None,
@@ -115,7 +116,7 @@ class ReplaySession:
         request: pytest.FixtureRequest | None = None,
         cassette_name: str | None = None,
         dialect: str | None = None,
-        param_serialisers: dict[Any, dict[str, Any]] | None = None,
+        param_serialisers: SerialiserRegistry | None = None,
         cassette_differentiator_keys: tuple[str, ...] | None = None,
     ) -> ReplayConnection:
         """

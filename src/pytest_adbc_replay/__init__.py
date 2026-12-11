@@ -2,7 +2,7 @@
 
 from pytest_adbc_replay._exceptions import CassetteMissError
 from pytest_adbc_replay._normaliser import NormalisationWarning
-from pytest_adbc_replay._params import NO_DEFAULT_SERIALISERS
+from pytest_adbc_replay._params import NO_DEFAULT_SERIALISERS, SerialiserHandler
 from pytest_adbc_replay._session import ReplaySession
 
 __all__ = [
@@ -10,4 +10,5 @@ __all__ = [
     "NormalisationWarning",
     "NO_DEFAULT_SERIALISERS",
     "ReplaySession",
+    "SerialiserHandler",
 ]

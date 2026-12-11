@@ -34,7 +34,6 @@ from pytest_adbc_replay._normaliser import NormalisationWarning, normalise_sql
 from pytest_adbc_replay._params import (
     build_registry,
     cassette_key,
-    deserialise_params,
     serialise_params,
 )
 
@@ -238,15 +237,6 @@ def _identity(value: Any) -> Any:
     if isinstance(value, float):
         return ("float", value.hex())
     return (type(value).__name__, repr(value))
-
-
-@settings(max_examples=300, deadline=None)
-@given(params)
-def test_params_round_trip_through_the_cassette_file(tmp_path_factory: Any, value: Any) -> None:
-    path: Path = tmp_path_factory.mktemp("params") / "000_params.json"
-    write_params_json(serialise_params(value, REGISTRY), path)
-    restored = deserialise_params(read_params_json(path))
-    assert _identity(restored) == _identity(value)
 
 
 def _params_key(value: Any) -> tuple[str, str]:
