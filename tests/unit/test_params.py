@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import IntEnum
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import pytest
 
@@ -98,11 +98,11 @@ class TestBuildRegistry:
 
     def test_handler_without_serialise_is_rejected(self) -> None:
         with pytest.raises(TypeError, match=r"handler for float must be a dict with a callable"):
-            build_registry({float: {}})  # pyright: ignore[reportArgumentType]
+            build_registry(cast("Any", {float: {}}))  # deliberately malformed
 
     def test_bare_callable_handler_is_rejected(self) -> None:
         with pytest.raises(TypeError, match=r"handler for float must be a dict with a callable"):
-            build_registry({float: str})  # pyright: ignore[reportArgumentType]
+            build_registry(cast("Any", {float: str}))  # deliberately malformed
 
 
 class _Timestamp(datetime):

@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, NotRequired, TypeAlias, TypedDict, cast
 from uuid import UUID
+
+if sys.version_info >= (3, 12):
+    from typing import override
+elif TYPE_CHECKING:
+    from typing_extensions import override
+else:
+
+    def override(f: Callable[..., Any]) -> Callable[..., Any]:
+        """`typing.override` before 3.12: a marker for the type checker only."""
+        return f
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -43,10 +55,12 @@ class _NoDefaultSerialisers(SerialiserRegistry):
         → build_registry returns {MyType: handler}  (no built-ins)
     """
 
-    def __or__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:  # pyright: ignore[reportIncompatibleMethodOverride]
+    @override
+    def __or__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:
         return _NoDefaultSerialisers({**self, **other})
 
-    def __ror__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:  # pyright: ignore[reportIncompatibleMethodOverride]
+    @override
+    def __ror__(self, other: SerialiserRegistry) -> _NoDefaultSerialisers:
         return _NoDefaultSerialisers({**other, **self})
 
 

@@ -19,7 +19,7 @@ def mysql_container() -> Generator[Any, None, None]:
     """Session-scoped fixture that starts a MySQL container via testcontainers."""
     assert shutil.which("docker"), "Docker CLI not found on PATH"
 
-    from testcontainers.mysql import MySqlContainer  # pyright: ignore[reportMissingImports]
+    from testcontainers.mysql import MySqlContainer
 
     container = MySqlContainer("mysql:8.0")
     container.start()

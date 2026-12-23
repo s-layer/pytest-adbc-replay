@@ -34,7 +34,7 @@ def dbc_mysql_available() -> None:
     """
     assert shutil.which("dbc"), "dbc CLI not found on PATH (install from https://columnar.tech)"
 
-    import adbc_driver_manager.dbapi as _  # noqa: F401  # pyright: ignore[reportMissingModuleSource]
+    import adbc_driver_manager.dbapi as _  # noqa: F401
 
 
 class TestFoundryMySQLRecordReplay:
