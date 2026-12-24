@@ -534,7 +534,7 @@ def adbc_replay(
 
 
 @pytest.fixture(autouse=True)
-def _adbc_auto_patch_session(request: pytest.FixtureRequest) -> None:  # pyright: ignore[reportUnusedFunction]
+def _adbc_auto_patch_session(request: pytest.FixtureRequest) -> None:
     """
     With ``adbc_auto_patch`` set, give each cassette test the ``adbc_replay`` session.
 

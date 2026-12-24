@@ -46,15 +46,16 @@ adbc-replay = "pytest_adbc_replay.plugin"
 [dependency-groups]
 dev = [
     "adbc-driver-sqlite>=1.0.0",
-    "basedpyright>=1.38.0",
     "hypothesis>=6.170.15",
     "ipython>=9.10.0",
     "pandas>=2.0",
     "pdbpp>=0.12.0.post1",
     "polars>=1.0",
-    "pytest>=8.0.0",
     "pytest-cov>=6.0.0",
+    "pytest>=8.0.0",
     "ruff>=0.15.1",
+    "ty>=1.5.0",
+    "typing-extensions>=4.12",
 ]
 integration = [
     "testcontainers[mysql]>=4.0.0",
@@ -73,18 +74,34 @@ markers = [
     "integration: Integration tests requiring Docker and/or external tooling (e.g. dbc CLI)",
 ]
 
-[tool.basedpyright]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
+[tool.ty.environment]
+# The oldest Python this project supports, so newer APIs don't type-check clean.
+python-version = "3.11"
+
+[tool.ty.src]
 include = ["src", "tests"]
-reportPrivateUsage = false
-# pyarrow and adbc-driver-manager do not ship type stubs
-reportMissingTypeStubs = false
-# pyarrow's API returns untyped values; suppress cascading unknown-type errors
-reportUnknownMemberType = false
-reportUnknownVariableType = false
-reportUnknownArgumentType = false
-reportUnknownParameterType = false
+
+[tool.ty.analysis]
+# the integration group, which the type-check environment doesn't install
+allowed-unresolved-imports = ["testcontainers.**"]
+
+[tool.ty.terminal]
+# Warnings fail the run too, so there is no quiet list to miss.
+error-on-warning = true
+
+# ty's default rules, plus these. All but unused-ignore-comment are off by default.
+[tool.ty.rules]
+missing-override-decorator = "error"
+missing-type-argument = "error"
+non-exhaustive-match = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-condition-strict = "error"
+dynamic-function-decorator-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "error"
+unused-ignore-comment = "error"
 
 [tool.ruff]
 target-version = "py311"
@@ -92,8 +109,9 @@ line-length = 100
 src = ["src"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH", "D"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH", "D", "ANN"]
 ignore = [
+    "ANN401",  # allow an explicit Any
     "D1",    # don't require docstrings everywhere
     "D202",  # allow blank line after docstring (common in tests)
     "D203",  # conflicts with D211 (no blank line before class docstring)

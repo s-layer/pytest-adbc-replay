@@ -5,7 +5,7 @@ from pathlib import Path
 import mkdocs_gen_files
 
 
-def main():
+def main() -> None:
     src = Path("src")
     nav = mkdocs_gen_files.Nav()
 
